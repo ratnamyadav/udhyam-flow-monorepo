@@ -9,32 +9,42 @@ UdyamFlow: Business Bookings
 
 ## Short description
 
-Today's appointments, every booking and who has paid — for small businesses.
+Appointments, walk-ins, UPI payments and instant booking alerts for your business.
 
 ## Full description
 
-UdyamFlow is the booking app for people who run their own business: clinics, tutors, salons, sports courts, therapists and trainers.
+UdyamFlow is the booking app for people who run their own business: clinics, salons, tutors, sports courts, therapists and trainers.
 
-Your customers book and pay online through your own branded booking page. UdyamFlow keeps your day in your pocket.
+Customers book and pay online (UPI, cards and more) on your own branded booking page. UdyamFlow keeps the whole day in your pocket.
 
 ★ YOUR DAY AT A GLANCE
-• Today's appointments for each of your locations, in order
-• Who is coming, for what, with whom, and whether they have paid
+• Who is with you now and who is next
+• Today's appointments for each location, with who has paid and who still owes
+• Money collected today and money still due
 
-★ EVERY BOOKING, ONE TAP AWAY
-• Browse upcoming and past bookings
-• Open a booking to see the customer's contact details, the service, the time and the payment
-• Mark it completed or a no-show, or cancel it, in a tap
+★ KNOW THE MOMENT SOMETHING CHANGES
+• Instant alerts for new bookings
+• Alerts when a customer cancels or asks to reschedule from their WhatsApp reminder
 
-★ BOOK IN SECONDS
-• Open any business's booking link and pick a service, a person and a time
-• Pay securely through Cashfree or Stripe (UPI, cards and more) and get confirmed straight away
+★ RUN THE FRONT DESK
+• Add walk-ins and phone bookings in seconds
+• Reschedule to any free time, with the customer told automatically
+• Mark cash, UPI or card payments taken at the desk
+• Mark visits completed or no-shows, or cancel
+• Call, WhatsApp or email a customer in one tap
 
-★ MORE THAN ONE BUSINESS?
-Switch between workspaces from Settings.
+★ FIND ANY BOOKING
+• Upcoming, past, payment due and cancelled lists
+• Search by name, phone or email
 
-★ SET UP ON THE WEB
-Create your workspace at udyamflow.com: pick a template for your profession, add your brand colours, locations, staff and services, connect payments, and share your booking link. Most businesses are taking bookings the same afternoon.
+★ SHARE YOUR BOOKING LINK
+Send your booking page to WhatsApp, Instagram or your Google profile straight from the app.
+
+★ BOOK AS A CUSTOMER
+Open any business's booking link, pick a service, a person and a time, and pay securely through Cashfree or Stripe.
+
+★ BUILT FOR INDIAN BUSINESSES
+GST invoices, WhatsApp reminders with Confirm / Cancel / Reschedule buttons, UPI Autopay memberships and Tally export are set up on the web at udyamflow.com.
 
 Free for your first 6 months.
 
@@ -48,6 +58,7 @@ Questions? Write to udhyamflow@nextflytech.com.
 | Tags | Appointments, Scheduling, Business management |
 | Contact email | udhyamflow@nextflytech.com |
 | Website | https://udyamflow.com |
+| Support page | https://udyamflow.com/support |
 | Privacy policy | https://udyamflow.com/legal/privacy |
 | Delete account URL (App content → Data safety) | https://udyamflow.com/legal/delete-account |
 | Contains ads | No |
@@ -58,7 +69,9 @@ Questions? Write to udhyamflow@nextflytech.com.
 
 ## App access instructions (for Google's reviewers)
 
-There are no passwords: the app signs people in with their email and a 6-digit code. For the demo account, enter the email below, tap "Email me a code", then enter the code below (no email is needed for this account). Today shows the demo clinic's appointments; Bookings lists every booking (open one to mark it completed, a no-show or cancelled); Settings has workspace switching, legal links and Delete account. To book as a customer, sign out, tap "Open the booking flow" and enter the code `patel-clinic`.
+There are no passwords: the app signs people in with their email and a 6-digit code. For the demo account, enter the email below, tap "Email me a code", then enter the code below (no email is sent for this account). Dashboard shows the demo clinic's day, money collected and due, and "New booking" / "Share link". Bookings has Upcoming, Past, Payment due and Cancelled lists with search; open one to call or WhatsApp the customer, mark it paid, completed or a no-show, reschedule or cancel it. Settings has booking alerts, workspace switching, help and legal links, and Delete account (the demo login is an admin, not the owner, so deleting it leaves the demo clinic in place). To book as a customer, sign out, tap "Book an appointment →", enter the code `patel-clinic` and pick "Quick check-in (free)".
+
+Before each submission run `pnpm db:seed && pnpm db:seed-review` against production so the demo login exists and the clinic has bookings around today's date.
 
 - Username: `appreview@udyamflow.com`
 - Password: the 6-digit sign-in code (the `REVIEW_LOGIN_CODE` value). Put it in Play Console only — don't commit it.

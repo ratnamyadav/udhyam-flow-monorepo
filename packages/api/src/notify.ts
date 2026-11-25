@@ -49,7 +49,13 @@ function emailShell(title: string, body: string): string {
   `.trim();
 }
 
-export async function notifyConfirmed(db: Db, bookingId: string): Promise<void> {
+// `rescheduled`: staff moved the booking. SMS / WhatsApp reuse the
+// confirmation templates (they state the new time); the email says so.
+export async function notifyConfirmed(
+  db: Db,
+  bookingId: string,
+  opts: { rescheduled?: boolean } = {},
+): Promise<void> {
   try {
     const row = await loadBookingForNotice(db, bookingId);
     if (!row) return;
@@ -64,11 +70,13 @@ export async function notifyConfirmed(db: Db, bookingId: string): Promise<void> 
     if (b.customerEmail) {
       await sendEmail({
         to: b.customerEmail,
-        subject: link
-          ? `Your online session on ${when} — ${row.orgName}`
-          : `Booking confirmed — ${row.orgName}`,
+        subject: opts.rescheduled
+          ? `New time: ${when} — ${row.orgName}`
+          : link
+            ? `Your online session on ${when} — ${row.orgName}`
+            : `Booking confirmed — ${row.orgName}`,
         html: emailShell(
-          'Your booking is confirmed',
+          opts.rescheduled ? 'Your booking has a new time' : 'Your booking is confirmed',
           `<p style="color:#5e5b54;line-height:1.6;">
             Hi ${escapeHtml(name)}, your appointment with <strong>${escapeHtml(row.resourceName)}</strong>
             at ${escapeHtml(row.orgName)} (${escapeHtml(row.locationName)}) is confirmed for

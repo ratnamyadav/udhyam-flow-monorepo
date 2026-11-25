@@ -15,6 +15,7 @@
     "db:migrate": "pnpm --filter @udyamflow/db db:migrate",
     "db:constraints": "pnpm --filter @udyamflow/db db:constraints",
     "db:seed": "pnpm --filter @udyamflow/db db:seed",
+    "db:seed-review": "pnpm --filter @udyamflow/db db:seed-review",
     "db:backfill-customers": "pnpm --filter @udyamflow/db db:backfill-customers",
     "test": "turbo test"
   },

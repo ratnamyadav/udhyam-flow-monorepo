@@ -158,6 +158,10 @@ export function pickZohoTax(taxes: ZohoTax[], rateBps: number, interState: boole
 const PAYMENT_MODE: Record<string, string> = {
   stripe: 'creditcard',
   cashfree: 'banktransfer',
+  // Taken at the desk (booking.markPaid).
+  cash: 'cash',
+  upi: 'banktransfer',
+  card: 'creditcard',
 };
 
 export class ZohoBooksClient {
@@ -350,7 +354,7 @@ export class ZohoBooksClient {
       amount,
       date: isoDate(known?.now ?? new Date()),
       reference_number: payment.bookingId.slice(-12),
-      description: `Paid online via ${payment.via} (UdyamFlow)`,
+      description: `Paid via ${payment.via} (UdyamFlow)`,
       invoices: [{ invoice_id: invoiceId, amount_applied: amount }],
     });
   }

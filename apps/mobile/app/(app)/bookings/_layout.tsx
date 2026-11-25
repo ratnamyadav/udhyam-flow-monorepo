@@ -19,6 +19,11 @@ export default function BookingsLayout() {
     >
       <Stack.Screen name="index" options={{ headerShown: false }} />
       <Stack.Screen name="[id]" options={{ title: 'Booking', headerBackTitle: 'Bookings' }} />
+      <Stack.Screen name="new" options={{ title: 'New booking', headerBackTitle: 'Back' }} />
+      <Stack.Screen
+        name="reschedule"
+        options={{ title: 'Reschedule', headerBackTitle: 'Booking' }}
+      />
     </Stack>
   );
 }

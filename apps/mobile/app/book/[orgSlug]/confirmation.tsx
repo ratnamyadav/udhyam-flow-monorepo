@@ -210,7 +210,7 @@ export default function ConfirmationScreen() {
       ) : null}
 
       <View className="mt-7 self-stretch bg-surface border border-border rounded-xl px-5 py-3.5">
-        <Text className="text-[10px] uppercase tracking-wider text-ink-mute font-mono">
+        <Text className="text-[11px] uppercase tracking-wider text-ink-mute font-mono">
           Reference
         </Text>
         <Text className="text-lg font-mono text-ink mt-1">{reference}</Text>

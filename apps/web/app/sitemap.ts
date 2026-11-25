@@ -12,6 +12,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: `${BASE}/pricing`, lastModified: now, changeFrequency: 'monthly', priority: 0.8 },
     { url: `${BASE}/sign-in`, lastModified: now, changeFrequency: 'monthly', priority: 0.3 },
     { url: `${BASE}/sign-up`, lastModified: now, changeFrequency: 'monthly', priority: 0.7 },
+    { url: `${BASE}/support`, lastModified: now, changeFrequency: 'monthly', priority: 0.4 },
     ...['privacy', 'terms', 'cancellation', 'delete-account'].map((page) => ({
       url: `${BASE}/legal/${page}`,
       lastModified: now,

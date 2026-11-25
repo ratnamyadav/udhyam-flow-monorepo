@@ -8,6 +8,7 @@ export const LEGAL_LINKS = [
   { label: 'Privacy', href: '/legal/privacy' },
   { label: 'Terms', href: '/legal/terms' },
   { label: 'Cancellation & refunds', href: '/legal/cancellation' },
+  { label: 'Support', href: '/support' },
 ] as const;
 
 export const NEXTFLY_URL = 'https://nextflytech.com';

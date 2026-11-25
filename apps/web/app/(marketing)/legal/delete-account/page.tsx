@@ -11,7 +11,7 @@ export default function DeleteAccountPage() {
   return (
     <LegalPage
       title="Delete your UdyamFlow account"
-      updated="19 November 2026"
+      updated="25 November 2026"
       intro={
         <p>
           You can delete your UdyamFlow account yourself at any time, from the app or the website.
@@ -42,7 +42,10 @@ export default function DeleteAccountPage() {
           body: (
             <ul>
               <li>Your login: name, email and any linked Google sign-in.</li>
-              <li>Your sessions on every device, and your membership of every workspace.</li>
+              <li>
+                Your sessions and booking-alert registrations on every device, and your membership
+                of every workspace.
+              </li>
               <li>
                 If you run a workspace on your own, it is closed: billing and customers’ recurring
                 memberships are cancelled, and its booking page stops taking bookings.
@@ -57,7 +60,8 @@ export default function DeleteAccountPage() {
               Booking, invoice and payment records of a business are kept for as long as tax and
               accounting law requires, then deleted. A workspace other people still use keeps
               running without you. If you work in a team, make someone else an owner before deleting
-              your account.
+              your account. If your own workspace still has upcoming bookings, cancel them first
+              (the app tells you which workspace) so no customer turns up to a closed business.
             </p>
           ),
         },

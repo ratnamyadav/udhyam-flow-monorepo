@@ -300,8 +300,13 @@ export class FreshBooksClient {
         invoiceid: Number(invoiceId),
         amount: { amount: centsToDecimalString(payment.amountCents) },
         date: isoDate(now),
-        type: payment.via === 'stripe' ? 'Credit Card' : 'Other',
-        note: `Paid online via ${payment.via} (UdyamFlow booking ${payment.bookingId})`,
+        type:
+          payment.via === 'stripe' || payment.via === 'card'
+            ? 'Credit Card'
+            : payment.via === 'cash'
+              ? 'Cash'
+              : 'Other',
+        note: `Paid via ${payment.via} (UdyamFlow booking ${payment.bookingId})`,
       },
     });
   }

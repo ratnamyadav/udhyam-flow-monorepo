@@ -3,6 +3,7 @@
 import { PROFESSIONS, type ProfessionId } from '@udyamflow/tokens';
 import { useState } from 'react';
 import { useActiveRole } from '@/components/app-shell/use-role';
+import { NewBookingButton } from '@/components/bookings/staff-booking';
 import { addDaysYmd, formatTimeInZone } from '@/lib/timezones';
 import { trpc } from '@/lib/trpc/react';
 
@@ -192,12 +193,16 @@ export default function DashboardPage() {
               href={`/book/${orgSlug}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="px-3.5 py-2 rounded-md text-[13px] font-medium text-[var(--accent-fg)]"
-              style={{ background: 'var(--accent)' }}
+              className="px-3.5 py-2 rounded-md text-[13px] font-medium border border-border bg-surface text-ink"
             >
-              + New booking
+              Booking page ↗
             </a>
           )}
+          <NewBookingButton
+            defaultLocationId={activeLocation?.id}
+            className="px-3.5 py-2 rounded-md text-[13px] font-medium text-[var(--accent-fg)]"
+            style={{ background: 'var(--accent)' }}
+          />
         </div>
       </div>
 

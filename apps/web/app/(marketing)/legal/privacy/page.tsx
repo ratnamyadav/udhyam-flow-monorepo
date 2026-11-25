@@ -11,7 +11,7 @@ export default function PrivacyPage() {
   return (
     <LegalPage
       title="Privacy Policy"
-      updated="19 November 2026"
+      updated="25 November 2026"
       intro={
         <>
           <p>
@@ -53,6 +53,11 @@ export default function PrivacyPage() {
               <li>
                 <strong>Technical data</strong>: IP address, device and browser type, and error
                 reports, used to keep the service secure and working.
+              </li>
+              <li>
+                <strong>Notification token</strong>: if you turn on booking alerts in the UdyamFlow
+                app, a push token for your device, used only to send you those alerts. It is deleted
+                when you sign out, turn alerts off on the device, or delete your account.
               </li>
             </ul>
           ),

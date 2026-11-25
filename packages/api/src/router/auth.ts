@@ -15,10 +15,19 @@ export const authRouter = router({
 
   // The caller's role in the org their tenant calls resolve to — lets the
   // UI hide owner/admin-only controls (the server enforces them anyway).
-  activeMembership: tenantProcedure.query(({ ctx }) => ({
-    organizationId: ctx.organizationId,
-    role: ctx.role,
-  })),
+  // Also returns the workspace's name and slug (the booking link).
+  activeMembership: tenantProcedure.query(async ({ ctx }) => {
+    const [org] = await ctx.db
+      .select({ name: schema.organization.name, slug: schema.organization.slug })
+      .from(schema.organization)
+      .where(eq(schema.organization.id, ctx.organizationId));
+    return {
+      organizationId: ctx.organizationId,
+      role: ctx.role,
+      organizationName: org?.name ?? '',
+      organizationSlug: org?.slug ?? '',
+    };
+  }),
 
   listOrganizations: protectedProcedure.query(async ({ ctx }) => {
     const memberships = await ctx.db

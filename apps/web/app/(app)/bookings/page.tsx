@@ -2,6 +2,14 @@
 
 import { useState } from 'react';
 import { useActiveRole } from '@/components/app-shell/use-role';
+import {
+  isOnlinePayment,
+  MarkPaidControl,
+  NewBookingButton,
+  PAY_METHOD_LABELS,
+  type ReschedulableBooking,
+  RescheduleDialog,
+} from '@/components/bookings/staff-booking';
 import { SkeletonRow } from '@/components/ui/skeleton';
 import { trpc } from '@/lib/trpc/react';
 
@@ -15,12 +23,13 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
 };
 
 const PAYMENT_LABELS: Record<string, string> = {
+  unpaid: 'Due',
+  failed: 'Payment failed',
   covered: 'Membership',
   pending: 'Payment pending',
   paid: 'Paid',
   partially_refunded: 'Part refunded',
   refunded: 'Refunded',
-  failed: 'Payment failed',
 };
 
 const STATUSES = [
@@ -67,6 +76,7 @@ export default function BookingsPage() {
   const [pageCount, setPageCount] = useState(1);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionInfo, setActionInfo] = useState<string | null>(null);
+  const [rescheduling, setRescheduling] = useState<ReschedulableBooking | null>(null);
 
   const filters = {
     status: status || undefined,
@@ -195,6 +205,10 @@ export default function BookingsPage() {
           <h1 className="text-[32px] font-medium tracking-tight text-ink">All bookings</h1>
         </div>
         <div className="flex gap-2 items-center flex-wrap">
+          <NewBookingButton
+            className="px-3.5 py-1.5 rounded-md text-[13px] font-medium text-[var(--accent-fg)]"
+            style={{ background: 'var(--accent)' }}
+          />
           <label className="flex items-center gap-1.5 text-[12px] text-ink-mute">
             From
             <input
@@ -268,7 +282,7 @@ export default function BookingsPage() {
       )}
 
       <div className="bg-surface border border-border rounded-xl overflow-hidden">
-        <div className="hidden lg:grid grid-cols-[160px_minmax(0,1fr)_180px_150px_280px] px-5 py-3 border-b border-border text-[10px] uppercase tracking-wider text-ink-soft font-mono">
+        <div className="hidden lg:grid grid-cols-[160px_minmax(0,1fr)_170px_150px_320px] px-5 py-3 border-b border-border text-[10px] uppercase tracking-wider text-ink-soft font-mono">
           <div>When</div>
           <div>Customer</div>
           <div>Resource</div>
@@ -296,13 +310,26 @@ export default function BookingsPage() {
             const isConfirmed = b.status === 'confirmed';
             const isPendingPayment = b.status === 'pending_payment';
             const isPaid = b.paymentStatus === 'paid' || b.paymentStatus === 'partially_refunded';
+            // Desk payments (cash / UPI / card) are refunded by hand, not through a gateway.
+            const refundable = isPaid && isOnlinePayment(b.paymentProvider);
+            const owes =
+              !!b.amountCents &&
+              (b.paymentStatus === 'unpaid' || b.paymentStatus === 'failed') &&
+              (isConfirmed || b.status === 'completed' || b.status === 'no_show');
             const meta = STATUS_LABELS[b.status] ?? { label: b.status, color: 'var(--color-ink)' };
             const inv = invoiceByBooking.get(b.id);
-            const payLabel = PAYMENT_LABELS[b.paymentStatus];
+            const payLabel =
+              b.paymentStatus === 'unpaid' && !b.amountCents
+                ? undefined
+                : b.paymentStatus === 'paid' &&
+                    b.paymentProvider &&
+                    !isOnlinePayment(b.paymentProvider)
+                  ? `Paid · ${PAY_METHOD_LABELS[b.paymentProvider] ?? b.paymentProvider}`
+                  : PAYMENT_LABELS[b.paymentStatus];
             return (
               <div
                 key={b.id}
-                className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 lg:gap-0 lg:grid-cols-[160px_minmax(0,1fr)_180px_150px_280px] px-4 sm:px-5 py-3.5 border-t border-border first:border-t-0 sm:items-start lg:items-center hover:bg-surface-mute"
+                className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 lg:gap-0 lg:grid-cols-[160px_minmax(0,1fr)_170px_150px_320px] px-4 sm:px-5 py-3.5 border-t border-border first:border-t-0 sm:items-start lg:items-center hover:bg-surface-mute"
               >
                 <div className="text-[12px] font-mono tabular-nums text-ink">
                   {b.slotStart.toLocaleString([], {
@@ -395,6 +422,14 @@ export default function BookingsPage() {
                       </button>
                     )
                   )}
+                  {owes && (
+                    <MarkPaidControl
+                      bookingId={b.id}
+                      disabled={busy}
+                      onDone={(msg) => void onDone(msg)}
+                      onError={onError}
+                    />
+                  )}
                   {isConfirmed && (
                     <>
                       <button
@@ -404,6 +439,24 @@ export default function BookingsPage() {
                         disabled={busy}
                       >
                         Complete
+                      </button>
+                      <button
+                        type="button"
+                        className="text-ink-mute hover:text-ink"
+                        onClick={() =>
+                          setRescheduling({
+                            id: b.id,
+                            customerName: b.customerName,
+                            locationId: b.locationId,
+                            resourceId: b.resourceId,
+                            slotStart: b.slotStart,
+                            slotEnd: b.slotEnd,
+                            timezone: b.timezone,
+                          })
+                        }
+                        disabled={busy}
+                      >
+                        Reschedule
                       </button>
                       <button
                         type="button"
@@ -430,7 +483,7 @@ export default function BookingsPage() {
                       Cancel
                     </button>
                   )}
-                  {isAdmin && isConfirmed && isPaid && (
+                  {isAdmin && isConfirmed && refundable && (
                     <button
                       type="button"
                       className="text-ink-mute hover:text-danger"
@@ -444,7 +497,7 @@ export default function BookingsPage() {
                       Cancel + refund
                     </button>
                   )}
-                  {isAdmin && isPaid && (
+                  {isAdmin && refundable && (
                     <button
                       type="button"
                       className="text-ink-mute hover:text-danger"
@@ -460,6 +513,16 @@ export default function BookingsPage() {
           })
         )}
       </div>
+
+      <RescheduleDialog
+        booking={rescheduling}
+        onClose={() => setRescheduling(null)}
+        onDone={(msg) => {
+          setRescheduling(null);
+          setActionError(null);
+          setActionInfo(msg);
+        }}
+      />
 
       {listError && bookings.length > 0 && (
         <div className="mt-3 text-[12px] text-danger">{listError.message}</div>

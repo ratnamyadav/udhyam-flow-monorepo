@@ -3,6 +3,7 @@ import { sendWhatsAppText } from '@udyamflow/notifications';
 import { and, eq, gt, gte } from 'drizzle-orm';
 import { releaseMembershipCredit } from '../memberships/credits';
 import { notifyCancelled } from '../notify';
+import { notifyStaff } from '../push';
 import { bookingUrlFor } from '../source';
 import { type InboundReply, parseInboundWhatsApp, phonesMatch } from './inbound';
 import { formatWhen } from './reminders';
@@ -131,6 +132,7 @@ export async function handleInboundWhatsApp(
     // Same notice the tenant-side cancel sends.
     await releaseMembershipCredit(db, booking.id);
     await notifyCancelled(db, booking.id);
+    await notifyStaff(db, booking.id, 'customer_cancelled');
     return { outcome: 'cancelled', bookingId: booking.id };
   }
 
@@ -138,5 +140,6 @@ export async function handleInboundWhatsApp(
   await reply_(
     `Hi ${first}, pick a new time with ${booking.orgName} here: ${link} — then tap Cancel on this reminder to free your ${when} slot.`,
   );
+  await notifyStaff(db, booking.id, 'reschedule_requested');
   return { outcome: 'reschedule_sent', bookingId: booking.id };
 }

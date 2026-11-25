@@ -1,8 +1,10 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, type TextInputProps, View } from 'react-native';
 import { ResponsiveContent } from '@/components/responsive';
+import { LEGAL_URLS } from '@/lib/env';
+import { haptic } from '@/lib/haptics';
 import { type BrandColors, BrandHeader, useTenantBranding } from '../../../lib/branding';
 import { addDays, calendarDateParts, formatMoney, todayInTimeZone } from '../../../lib/format';
 import { errorMessage, trpc, trpcErrorCode } from '../../../lib/trpc';
@@ -40,6 +42,8 @@ export default function BookTenantScreen() {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [redirecting, setRedirecting] = useState(false);
+  const scrollRef = useRef<ScrollView>(null);
+  const detailsY = useRef(0);
 
   // --- Derived selection (falls back to the first valid option) -------------
   const locationList = locations.data ?? [];
@@ -88,6 +92,7 @@ export default function BookTenantScreen() {
   const createCheckout = trpc.payment.createCheckout.useMutation();
   const create = trpc.booking.create.useMutation({
     onSuccess: async (res) => {
+      haptic.success();
       const confirmation = {
         pathname: '/book/[orgSlug]/confirmation' as const,
         params: { orgSlug, booking: res.id, ref: res.referenceCode },
@@ -107,6 +112,7 @@ export default function BookTenantScreen() {
       router.replace(confirmation);
     },
     onError: (err) => {
+      haptic.warning();
       if (trpcErrorCode(err) === 'CONFLICT') {
         // Someone else took the slot — refresh availability.
         setSelected(null);
@@ -162,9 +168,14 @@ export default function BookTenantScreen() {
   }
 
   const busy = create.isPending || redirecting;
+  // The business needs a way to reach the customer about their booking.
+  const emailOk = !email.trim() || /^\S+@\S+\.\S+$/.test(email.trim());
+  const hasContact = !!email.trim() || phone.replace(/\D/g, '').length >= 7;
   const canSubmit =
     !!selected &&
     name.trim().length >= 2 &&
+    hasContact &&
+    emailOk &&
     (!serviceRequired || !!service) &&
     !busy &&
     (!membershipId || !!benefit.data);
@@ -172,9 +183,11 @@ export default function BookTenantScreen() {
 
   return (
     <ScrollView
+      ref={scrollRef}
       className="flex-1 bg-bg"
       contentContainerClassName="px-6 pt-16 pb-16"
       keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets
     >
       <ResponsiveContent>
         {branding ? (
@@ -279,7 +292,7 @@ export default function BookTenantScreen() {
                   style={[{ borderRadius: colors.radius }, on ? selectedStyle(colors) : null]}
                 >
                   <Text
-                    className={`text-[10px] uppercase font-mono ${on ? '' : 'text-ink-mute'}`}
+                    className={`text-[11px] uppercase font-mono ${on ? '' : 'text-ink-mute'}`}
                     style={on ? { color: colors.accentFg } : undefined}
                   >
                     {i === 0 ? 'Today' : parts.weekday}
@@ -291,7 +304,7 @@ export default function BookTenantScreen() {
                     {parts.day}
                   </Text>
                   <Text
-                    className={`text-[10px] ${on ? '' : 'text-ink-mute'}`}
+                    className={`text-[11px] ${on ? '' : 'text-ink-mute'}`}
                     style={on ? { color: colors.accentFg } : undefined}
                   >
                     {parts.month}
@@ -326,8 +339,14 @@ export default function BookTenantScreen() {
                 <Pressable
                   key={s.start}
                   onPress={() => {
+                    haptic.tap();
                     setSelected(s);
                     create.reset();
+                    // Bring the details form into view once a time is picked.
+                    setTimeout(
+                      () => scrollRef.current?.scrollTo({ y: detailsY.current, animated: true }),
+                      50,
+                    );
                   }}
                   accessibilityRole="button"
                   accessibilityState={{ selected: on }}
@@ -354,7 +373,9 @@ export default function BookTenantScreen() {
               : 'No paid membership sessions are available.'}
           </Text>
         )}
-        <SectionLabel>Your details</SectionLabel>
+        <View onLayout={(e) => (detailsY.current = e.nativeEvent.layout.y)}>
+          <SectionLabel>Your details</SectionLabel>
+        </View>
         <View className="gap-3">
           <Field
             label="Name"
@@ -369,7 +390,7 @@ export default function BookTenantScreen() {
             label="Email"
             value={email}
             onChangeText={setEmail}
-            placeholder="optional"
+            placeholder="you@example.com"
             autoCapitalize="none"
             autoCorrect={false}
             autoComplete="email"
@@ -380,15 +401,21 @@ export default function BookTenantScreen() {
             label="Phone"
             value={phone}
             onChangeText={setPhone}
-            placeholder="optional"
+            placeholder="For reminders on WhatsApp / SMS"
             autoComplete="tel"
             keyboardType="phone-pad"
             textContentType="telephoneNumber"
           />
         </View>
 
+        <Text className="text-xs text-ink-mute mt-2">
+          {!emailOk
+            ? 'Check the email address.'
+            : 'Add a phone number or an email so the business can reach you about this booking.'}
+        </Text>
+
         {create.error ? (
-          <Text className="text-[12px] text-danger mt-3">{errorMessage(create.error)}</Text>
+          <Text className="text-[13px] text-danger mt-3">{errorMessage(create.error)}</Text>
         ) : null}
 
         <Pressable
@@ -415,6 +442,19 @@ export default function BookTenantScreen() {
                   : 'Pick a slot'}
           </Text>
         </Pressable>
+
+        <Text className="text-xs text-ink-mute text-center mt-3 leading-relaxed">
+          Your details go to {branding?.name ?? 'the business'} to manage this booking, as described
+          in our{' '}
+          <Text
+            className="underline"
+            accessibilityRole="link"
+            onPress={() => void WebBrowser.openBrowserAsync(LEGAL_URLS.privacy)}
+          >
+            Privacy Policy
+          </Text>
+          .
+        </Text>
       </ResponsiveContent>
     </ScrollView>
   );
@@ -422,7 +462,7 @@ export default function BookTenantScreen() {
 
 function SectionLabel({ children }: { children: ReactNode }) {
   return (
-    <Text className="text-[10px] uppercase tracking-wider text-ink-mute font-mono mt-6 mb-2">
+    <Text className="text-[11px] uppercase tracking-wider text-ink-mute font-mono mt-6 mb-2">
       {children}
     </Text>
   );

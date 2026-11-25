@@ -78,7 +78,7 @@ Locations, resources and services are **archived, never deleted** (`archived_at`
 |---|---|---|
 | `apps/web` | 3000 | Marketing landing, pricing, sign-in/up, 5-step onboarding wizard, owner dashboard, theme customizer with live preview, three booking layouts (sidebar/stacked/inline), multi-tenant location switcher |
 | `apps/admin` | 3001 | Internal staff panel gated by `user.role === 'admin'` — platform overview, organizations, users, and GST thresholds (`/gst`: platform default and per-store overrides). Shares the BetterAuth session DB with the main app |
-| `apps/mobile` | Metro 8081 | Expo app — sign-in/up, today's bookings, booking history + detail, workspace switcher, and the public booking flow with checkout. Uses `expo-secure-store` for token persistence |
+| `apps/mobile` | Metro 8081 | Expo app — sign-in/up; owner Dashboard (Now / Next, today's bookings, money collected and due, share booking link); walk-in / phone bookings, rescheduling, desk payments (cash / UPI / card), one-tap call / WhatsApp; bookings with Upcoming / Past / Payment due / Cancelled tabs and search; push alerts for new bookings, WhatsApp cancellations and reschedule requests; workspace switcher; and the public booking flow with checkout. Uses `expo-secure-store` for token persistence |
 
 ### Routes (apps/web)
 
@@ -100,6 +100,7 @@ Locations, resources and services are **archived, never deleted** (`archived_at`
 | `/settings/notifications` | SMS / WhatsApp confirmation toggles and the WhatsApp templates reminders need |
 | `/bookings` | Booking history — filter by status/resource/date, cancel/no-show/complete, refunds, invoices |
 | `/customers` | CRM — customer list, search, detail with booking history + notes |
+| `/support` | Support page (App Store / Play "Support URL"): contact, FAQ, account deletion |
 | `/accept-invitation/[id]` | Accept-invitation flow for invited teammates |
 | `/api/upload/logo/presign` | Owner/admin POST — returns a presigned PUT URL for S3-compatible storage (type- and size-bound, PNG/JPEG/WebP only). The browser resizes the logo before uploading |
 | `/api/payments/stripe/webhook` | Stripe webhook — verifies signature, confirms held bookings, records refunds, records / syncs invoices |
@@ -289,6 +290,7 @@ Run from the repo root unless noted.
 | `pnpm db:constraints` | Apply constraints drizzle-kit can't express (booking overlap guard) |
 | `pnpm db:generate` | Generate a migration file after a schema change |
 | `pnpm db:seed` | Seed the three demo tenants |
+| `pnpm db:seed-review` | Prepare the App Store / Play review login (`REVIEW_LOGIN_EMAIL`) as an admin of the demo clinic, with bookings around today. Run before every submission |
 | `pnpm clean` | Wipe build outputs + `node_modules` |
 
 Per-workspace scripts (run with `pnpm --filter <name> <script>`):

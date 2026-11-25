@@ -28,10 +28,10 @@ export default function SignInScreen() {
 
         <View className="mt-8 pt-6 border-t border-border">
           <Text className="text-xs text-ink-mute text-center mb-2 uppercase tracking-wider font-mono">
-            Booking with a provider?
+            Booking an appointment?
           </Text>
           <Link href="/book" className="self-center">
-            <Text className="text-sm text-ink underline text-center">Open the booking flow →</Text>
+            <Text className="text-sm text-ink underline text-center">Book an appointment →</Text>
           </Link>
         </View>
       </ResponsiveContent>

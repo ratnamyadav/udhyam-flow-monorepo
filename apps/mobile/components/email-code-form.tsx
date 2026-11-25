@@ -57,12 +57,12 @@ export function EmailCodeForm({
     void run(() => sendCode(to));
   }
 
-  function onVerify() {
-    if (!sentTo) return;
+  function onVerify(value = code) {
+    if (!sentTo || pending || value.trim().length !== 6) return;
     void run(async () => {
       const res = await signIn.emailOtp({
         email: sentTo,
-        otp: code.trim(),
+        otp: value.trim(),
         ...(askName && name.trim() ? { name: name.trim() } : {}),
       });
       if (res.error) {
@@ -94,15 +94,22 @@ export function EmailCodeForm({
           maxLength={6}
           autoFocus
           value={code}
-          onChangeText={(v) => setCode(v.replace(/\D/g, ''))}
-          onSubmitEditing={onVerify}
+          onChangeText={(v) => {
+            const digits = v.replace(/\D/g, '').slice(0, 6);
+            setCode(digits);
+            // Pasted or auto-filled codes sign in without an extra tap.
+            if (digits.length === 6 && digits !== code) onVerify(digits);
+          }}
+          onSubmitEditing={() => onVerify()}
+          accessibilityLabel="6-digit code"
           className="border border-border rounded-md px-3 py-3 bg-surface text-ink text-xl tracking-[8px] mb-2"
         />
 
         {error ? <Text className="text-danger text-sm mb-2">{error}</Text> : null}
 
         <Pressable
-          onPress={onVerify}
+          accessibilityRole="button"
+          onPress={() => onVerify()}
           disabled={pending || code.length !== 6}
           className={`bg-ink rounded-md py-3.5 mt-3 active:opacity-90 ${code.length !== 6 ? 'opacity-50' : ''}`}
         >
@@ -157,6 +164,7 @@ export function EmailCodeForm({
         value={email}
         onChangeText={setEmail}
         onSubmitEditing={onRequest}
+        accessibilityLabel="Email"
         className="border border-border rounded-md px-3 py-3 bg-surface text-ink mb-2"
       />
 

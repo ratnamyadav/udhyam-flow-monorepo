@@ -11,7 +11,14 @@ export function GET() {
         details: [
           {
             appIDs: [`${teamId}.${IOS_BUNDLE_ID}`],
-            components: [{ '/': '/book/*', comment: 'Public booking pages' }],
+            // Order matters: the first matching component wins. Membership
+            // sign-up (mandate approval and its return page) only exists on
+            // the web, so those links must stay in the browser.
+            components: [
+              { '/': '/book/*/memberships', exclude: true, comment: 'Web-only memberships' },
+              { '/': '/book/*/memberships/*', exclude: true, comment: 'Web-only memberships' },
+              { '/': '/book/*', comment: 'Public booking pages' },
+            ],
           },
         ],
       },

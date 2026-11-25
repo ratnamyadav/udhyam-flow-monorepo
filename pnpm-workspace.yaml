@@ -28,6 +28,10 @@ catalog:
   # Optional peer of @better-auth/expo (dynamic import in its client; Metro
   # needs it resolvable).
   expo-network: 57.0.2
+  # Owner app: booking alerts, haptics on actions.
+  expo-notifications: 57.0.26
+  expo-device: 57.0.2
+  expo-haptics: 57.0.3
   react-native: 0.86.3
   react-native-safe-area-context: 5.7.0
   react-native-screens: 4.26.2

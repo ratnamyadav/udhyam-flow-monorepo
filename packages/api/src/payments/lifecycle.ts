@@ -3,6 +3,7 @@ import { type Db, isConflictError, type PaymentStatus, schema } from '@udyamflow
 import { and, eq, inArray, lt } from 'drizzle-orm';
 import { syncInvoicePayment } from '../invoicing/issue';
 import { notifyConfirmed } from '../notify';
+import { notifyStaff } from '../push';
 import type { getStripe } from './providers';
 import {
   refundDuplicatePayment,
@@ -107,6 +108,7 @@ export async function markBookingPaid(
       }
       await syncInvoicePayment(db, booking.id);
       await notifyConfirmed(db, booking.id);
+      await notifyStaff(db, booking.id, 'booked');
       return 'confirmed';
     } catch (err) {
       if (!isConflictError(err)) throw err;

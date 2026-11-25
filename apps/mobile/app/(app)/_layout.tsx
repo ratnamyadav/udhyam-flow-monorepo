@@ -3,6 +3,7 @@ import { Redirect, Tabs } from 'expo-router';
 import { ActivityIndicator, View } from 'react-native';
 import { useWindowClass } from '@/components/responsive';
 import { useSession } from '@/lib/auth';
+import { useOpenBookingFromNotification, useRegisterForPush } from '@/lib/push';
 import { isNoOrganizationError, trpc } from '../../lib/trpc';
 
 export default function AppLayout() {
@@ -17,6 +18,11 @@ export default function AppLayout() {
     retry: false,
     meta: { handlesNoOrganization: true },
   });
+
+  // Booking alerts: register once a workspace member is signed in, and open
+  // the booking when an alert is tapped (navigation is mounted by now).
+  useRegisterForPush(membership.data ? session?.user.id : null);
+  useOpenBookingFromNotification();
 
   if (isPending || (session && membership.isLoading)) {
     return (
@@ -47,6 +53,7 @@ export default function AppLayout() {
         name="index"
         options={{
           title: 'Dashboard',
+          tabBarAccessibilityLabel: 'Dashboard',
           tabBarIcon: ({ color, size }) => <Feather name="grid" color={color} size={size} />,
         }}
       />
@@ -54,6 +61,7 @@ export default function AppLayout() {
         name="bookings"
         options={{
           title: 'Bookings',
+          tabBarAccessibilityLabel: 'Bookings',
           tabBarIcon: ({ color, size }) => <Feather name="calendar" color={color} size={size} />,
         }}
       />
@@ -61,6 +69,7 @@ export default function AppLayout() {
         name="settings"
         options={{
           title: 'Settings',
+          tabBarAccessibilityLabel: 'Settings',
           tabBarIcon: ({ color, size }) => <Feather name="settings" color={color} size={size} />,
         }}
       />

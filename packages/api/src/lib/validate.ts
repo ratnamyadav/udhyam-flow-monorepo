@@ -49,3 +49,8 @@ export function normalizeEmail(raw: string | undefined | null): string | null {
   const e = raw?.trim().toLowerCase();
   return e ? e : null;
 }
+
+/** Escapes `%`, `_` and `\` so user text matches literally inside ILIKE. */
+export function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => `\\${c}`);
+}

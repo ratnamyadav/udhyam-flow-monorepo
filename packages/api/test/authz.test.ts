@@ -31,7 +31,12 @@ describe('tenant membership', () => {
   it('falls back to the first membership when no org is active', async () => {
     const a = await seedOrg(db);
     const res = await userCaller(db, a.ownerId, null).auth.activeMembership();
-    expect(res).toEqual({ organizationId: a.orgId, role: 'owner' });
+    expect(res).toEqual({
+      organizationId: a.orgId,
+      role: 'owner',
+      organizationName: 'Test Clinic',
+      organizationSlug: a.slug,
+    });
   });
 
   it('requires onboarding when the user has no membership at all', async () => {

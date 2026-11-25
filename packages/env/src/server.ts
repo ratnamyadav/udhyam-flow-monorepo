@@ -18,6 +18,8 @@ const serverEnvObject = z.object({
     .string()
     .regex(/^\d{6}$/, 'must be 6 digits')
     .optional(),
+  // Expo push service access token (owner-app booking alerts). Optional.
+  EXPO_ACCESS_TOKEN: z.string().optional(),
   SENTRY_DSN: z.string().optional(),
   // Public Sentry DSN (browser bundle) — kept identical to SENTRY_DSN in
   // most setups but separated so secrets-management tooling can tell them

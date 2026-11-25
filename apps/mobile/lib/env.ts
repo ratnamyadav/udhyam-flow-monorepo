@@ -35,6 +35,9 @@ export const AUTH_URL = resolveAuthUrl().replace(/\/+$/, '');
 /** Web onboarding — where users without an organization finish setup. */
 export const ONBOARDING_URL = `${AUTH_URL}/onboarding/account`;
 
+/** Contact, FAQ and account-deletion help (also the store "Support URL"). */
+export const SUPPORT_URL = `${AUTH_URL}/support`;
+
 /** Legal pages on the web app, linked from sign-up and Settings. */
 export const LEGAL_URLS = {
   privacy: `${AUTH_URL}/legal/privacy`,

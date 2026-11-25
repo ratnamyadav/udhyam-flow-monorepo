@@ -50,6 +50,13 @@
       "when": 1795036512793,
       "tag": "0006_backfill_booking_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795584642903,
+      "tag": "0007_push_tokens",
+      "breakpoints": true
     }
   ]
 }

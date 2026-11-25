@@ -20,7 +20,8 @@
     "lint": "biome check src",
     "check-types": "tsgo --noEmit",
     "db:constraints": "dotenv -e ../../.env -- tsx src/apply-constraints.ts",
-    "db:migrate": "dotenv -e ../../.env -- drizzle-kit migrate"
+    "db:migrate": "dotenv -e ../../.env -- drizzle-kit migrate",
+    "db:seed-review": "dotenv -e ../../.env -- tsx src/seed-review.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "catalog:",

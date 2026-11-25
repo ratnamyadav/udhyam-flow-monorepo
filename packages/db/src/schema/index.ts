@@ -8,6 +8,7 @@ export * from './membership';
 export * from './org';
 export * from './payment';
 export * from './platform';
+export * from './push';
 export * from './resource';
 export * from './resource-hours';
 export * from './service';
