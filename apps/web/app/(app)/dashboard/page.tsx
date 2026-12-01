@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { useActiveRole } from '@/components/app-shell/use-role';
 import { NewBookingButton } from '@/components/bookings/staff-booking';
+import { GstTurnoverBanner } from '@/components/invoicing/gst-turnover';
 import { statusLabel } from '@/lib/booking-status';
 import { addDaysYmd, formatTimeInZone } from '@/lib/timezones';
 import { trpc } from '@/lib/trpc/react';
@@ -148,6 +149,7 @@ export default function DashboardPage() {
 
   return (
     <div className="px-4 sm:px-8 lg:px-12 py-8 sm:py-10 max-w-[1280px] mx-auto">
+      <GstTurnoverBanner />
       <div className="flex flex-wrap items-end justify-between gap-4 mb-7">
         <div>
           <div className="text-[11px] text-ink-soft uppercase tracking-wider mb-2 font-mono">

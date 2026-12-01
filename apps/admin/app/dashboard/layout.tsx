@@ -7,7 +7,7 @@ const NAV = [
   { href: '/dashboard', label: 'Overview' },
   { href: '/dashboard/organizations', label: 'Organizations' },
   { href: '/dashboard/users', label: 'Users' },
-  { href: '/gst', label: 'GST thresholds' },
+  { href: '/gst', label: 'GST limits' },
 ];
 
 // Gates every page under /dashboard: `user.role === 'admin'` or a 403 page.
