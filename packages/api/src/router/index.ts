@@ -16,12 +16,14 @@ import { resourceRouter } from './resource';
 import { serviceRouter } from './service';
 import { teamRouter } from './team';
 import { tenantRouter } from './tenant';
+import { timeOffRouter } from './time-off';
 
 export const appRouter = router({
   auth: authRouter,
   tenant: tenantRouter,
   onboarding: onboardingRouter,
   location: locationRouter,
+  timeOff: timeOffRouter,
   resource: resourceRouter,
   service: serviceRouter,
   booking: bookingRouter,

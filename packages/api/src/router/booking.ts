@@ -53,6 +53,7 @@ import { enforceRateLimit, ipKeyFromHeaders } from '../rate-limit';
 import { sanitizeSource } from '../source';
 import { publicProcedure, router, tenantProcedure } from '../trpc';
 import { upsertCustomer } from './customer';
+import { timeOffIntervals } from './time-off';
 
 /** How staff can record a payment taken at the desk. */
 export const OFFLINE_PAYMENT_METHODS = ['cash', 'upi', 'card', 'other'] as const;
@@ -178,14 +179,17 @@ function isWithinHorizon(date: string, timezone: string, now: Date): boolean {
   );
 }
 
-// Existing slot-occupying bookings for a resource overlapping [start, end).
-// `excludeBookingId`: a booking being rescheduled doesn't block itself.
+// Everything that makes a resource unavailable in [start, end): slot-
+// occupying bookings and blocked time (its own time off plus location-wide
+// closures). `excludeBookingId`: a booking being rescheduled doesn't block
+// itself. Every booking path (public, staff, reschedule) goes through here.
 async function takenIntervals(
   db: Db,
-  resourceId: string,
+  b: { locationId: string; resourceId: string },
   window: Interval,
   excludeBookingId?: string,
 ): Promise<Interval[]> {
+  const resourceId = b.resourceId;
   await expireStaleHolds(db, resourceId);
   const conditions = [
     eq(schema.booking.resourceId, resourceId),
@@ -198,7 +202,7 @@ async function takenIntervals(
     .select({ start: schema.booking.slotStart, end: schema.booking.slotEnd })
     .from(schema.booking)
     .where(and(...conditions));
-  return rows;
+  return [...rows, ...(await timeOffIntervals(db, b, window))];
 }
 
 // Staff can book the slot that is already running (a walk-in at 10:10 takes
@@ -252,7 +256,7 @@ async function requireFreeSlot(
     });
   }
   const interval = { start: slotStart, end: new Date(slot.end) };
-  const taken = await takenIntervals(db, b.resourceId, interval, excludeBookingId);
+  const taken = await takenIntervals(db, b, interval, excludeBookingId);
   if (taken.some((t) => overlaps(t, interval))) throw slotTakenError();
   return slot;
 }
@@ -323,7 +327,7 @@ export const bookingRouter = router({
       if (!isWithinHorizon(date, b.timezone, now)) {
         return { slots: [], timezone: b.timezone, date };
       }
-      const taken = await takenIntervals(ctx.db, b.resourceId, dayWindowUtc(date, b.timezone));
+      const taken = await takenIntervals(ctx.db, b, dayWindowUtc(date, b.timezone));
       return {
         slots: await candidateSlots(ctx.db, b, date, now, taken),
         timezone: b.timezone,
@@ -391,7 +395,7 @@ export const bookingRouter = router({
         code: 'CONFLICT',
         message: 'That slot was just taken — please pick another.',
       });
-      const taken = await takenIntervals(ctx.db, b.resourceId, { start: slotStart, end: slotEnd });
+      const taken = await takenIntervals(ctx.db, b, { start: slotStart, end: slotEnd });
       if (taken.some((t) => overlaps(t, { start: slotStart, end: slotEnd }))) throw slotTakenError;
 
       const benefit = input.membershipId
@@ -714,7 +718,7 @@ export const bookingRouter = router({
       }
       const taken = await takenIntervals(
         ctx.db,
-        b.resourceId,
+        b,
         dayWindowUtc(date, b.timezone),
         input.excludeBookingId,
       );

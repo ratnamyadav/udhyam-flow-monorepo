@@ -13,3 +13,4 @@ export * from './resource';
 export * from './resource-hours';
 export * from './service';
 export * from './tenant';
+export * from './time-off';

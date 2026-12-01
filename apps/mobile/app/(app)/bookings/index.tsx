@@ -121,18 +121,32 @@ export default function BookingsListScreen() {
               {TABS.find((t) => t.key === tab)?.label}
             </Text>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="New booking"
-            onPress={() => {
-              haptic.tap();
-              router.push('/bookings/new');
-            }}
-            className="flex-row items-center gap-1.5 bg-ink rounded-md px-3 py-2 active:opacity-90"
-          >
-            <Feather name="plus" size={16} color="#fbfaf8" />
-            <Text className="text-bg font-medium text-sm">New</Text>
-          </Pressable>
+          <View className="flex-row gap-2">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Time off and holidays"
+              onPress={() => {
+                haptic.tap();
+                router.push('/bookings/time-off');
+              }}
+              className="flex-row items-center gap-1.5 bg-surface border border-border rounded-md px-3 py-2 active:opacity-90"
+            >
+              <Feather name="moon" size={16} color="#1a1815" />
+              <Text className="text-ink font-medium text-sm">Time off</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="New booking"
+              onPress={() => {
+                haptic.tap();
+                router.push('/bookings/new');
+              }}
+              className="flex-row items-center gap-1.5 bg-ink rounded-md px-3 py-2 active:opacity-90"
+            >
+              <Feather name="plus" size={16} color="#fbfaf8" />
+              <Text className="text-bg font-medium text-sm">New</Text>
+            </Pressable>
+          </View>
         </View>
 
         <View className="flex-row items-center bg-surface border border-border rounded-md px-3 mt-5">

@@ -68,3 +68,9 @@ export function startOfMonthDate(date: string): string {
 export function formatInTz(instant: Date, tz: string, fmt: string): string {
   return formatInTimeZone(instant, tz, fmt);
 }
+
+// "HH:mm" → minutes past midnight. Callers validate the format first.
+export function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h! * 60 + m!;
+}

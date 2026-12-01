@@ -18,6 +18,7 @@ export const SETTINGS_NAV: NavItem[] = [
   { href: '/settings/resources', label: 'Resources' },
   { href: '/settings/services', label: 'Services' },
   { href: '/settings/locations', label: 'Locations' },
+  { href: '/settings/time-off', label: 'Time off' },
   { href: '/settings/team', label: 'Team' },
   { href: '/settings/billing', label: 'Workspace billing' },
   { href: '/settings/payments', label: 'Payments' },
