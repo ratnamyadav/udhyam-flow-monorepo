@@ -85,6 +85,8 @@ export const tenantRouter = router({
         templateId: profession.optional(),
         currency: z.enum(['USD', 'INR']).optional(),
         enableSms: z.boolean().optional(),
+        // Customers' AI assistants can find and book this business (public MCP).
+        assistantBooking: z.boolean().optional(),
         enableWhatsapp: z.boolean().optional(),
         // Payout accounts are deliberately absent: stripeAccountId is only
         // set by payment.connectStripe and the Cashfree vendor by

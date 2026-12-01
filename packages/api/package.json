@@ -13,7 +13,8 @@
     "./gst": "./src/gst/index.ts",
     "./whatsapp": "./src/whatsapp/index.ts",
     "./memberships": "./src/memberships/index.ts",
-    "./gst-turnover": "./src/gst/turnover-db.ts"
+    "./gst-turnover": "./src/gst/turnover-db.ts",
+    "./mcp": "./src/mcp/index.ts"
   },
   "scripts": {
     "lint": "biome check src",
@@ -21,6 +22,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "catalog:",
     "@trpc/server": "catalog:",
     "@udyamflow/auth": "workspace:*",
     "@udyamflow/db": "workspace:*",

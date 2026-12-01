@@ -1,5 +1,6 @@
 import { router } from '../trpc';
 import { adminRouter } from './admin';
+import { assistantsRouter } from './assistants';
 import { authRouter } from './auth';
 import { billingRouter } from './billing';
 import { bookingRouter } from './booking';
@@ -24,6 +25,7 @@ export const appRouter = router({
   onboarding: onboardingRouter,
   location: locationRouter,
   timeOff: timeOffRouter,
+  assistants: assistantsRouter,
   resource: resourceRouter,
   service: serviceRouter,
   booking: bookingRouter,

@@ -28,6 +28,7 @@ export const SETTINGS_NAV: NavItem[] = [
   { href: '/settings/templates', label: 'Template' },
   { href: '/settings/channels', label: 'Channels' },
   { href: '/settings/notifications', label: 'Notifications' },
+  { href: '/settings/assistants', label: 'AI assistants' },
   { href: '/settings/account', label: 'Your account' },
 ];
 

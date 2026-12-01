@@ -56,6 +56,9 @@ catalog:
 
   # Auth
   better-auth: 1.6.9
+  # Must match better-auth's version (OAuth server for AI assistant / MCP access).
+  "@better-auth/oauth-provider": 1.6.9
+  "@modelcontextprotocol/server": 2.3.1
 
   # DB
   drizzle-orm: 0.45.2

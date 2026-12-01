@@ -77,6 +77,9 @@ export function EmailCodeForm({
               : (res.error.message ?? 'Could not sign in'),
         );
       }
+      // Connecting an AI assistant (OAuth sign-in, the URL carries a signed
+      // `sig`): the auth client is already following the flow's redirect.
+      if (new URLSearchParams(window.location.search).has('sig')) return;
       router.push(callbackUrl);
     });
   }

@@ -10,7 +10,8 @@
     "./server": "./src/server.ts",
     "./client": "./src/client.ts",
     "./expo-client": "./src/expo-client.ts",
-    "./middleware": "./src/middleware.ts"
+    "./middleware": "./src/middleware.ts",
+    "./mcp": "./src/mcp.ts"
   },
   "scripts": {
     "lint": "biome check src test",
@@ -19,6 +20,7 @@
   },
   "dependencies": {
     "@better-auth/expo": "1.6.9",
+    "@better-auth/oauth-provider": "catalog:",
     "@udyamflow/db": "workspace:*",
     "@udyamflow/env": "workspace:*",
     "@udyamflow/notifications": "workspace:*",

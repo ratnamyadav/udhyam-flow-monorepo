@@ -83,6 +83,10 @@ export const tenantSettings = pgTable(
     // on the tenant's Connect account) | 'freshbooks' (needs a row in
     // integration_connection). `autoInvoice` issues one automatically when a
     // booking's payment webhook lands.
+    // Customers' AI assistants (ChatGPT, Claude, ...) can find this business
+    // and book through the public MCP endpoint. Owners can switch it off in
+    // Settings → AI assistants.
+    assistantBooking: boolean('assistant_booking').notNull().default(true),
     invoiceProvider: text('invoice_provider').notNull().default('none'),
     autoInvoice: boolean('auto_invoice').notNull().default(false),
     onboardingStep: integer('onboarding_step').notNull().default(1),
