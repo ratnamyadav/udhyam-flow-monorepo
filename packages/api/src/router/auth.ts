@@ -2,6 +2,7 @@ import { schema } from '@udyamflow/db';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { deleteAccount } from '../account/delete';
+import { env } from '../env';
 import { protectedProcedure, publicProcedure, router, tenantProcedure } from '../trpc';
 
 export const authRouter = router({
@@ -10,7 +11,7 @@ export const authRouter = router({
   // Tells the sign-in / sign-up pages which social buttons to render. A
   // cheap boolean lookup — no provider secrets returned.
   providers: publicProcedure.query(() => ({
-    google: !!process.env.GOOGLE_CLIENT_ID,
+    google: !!env.GOOGLE_CLIENT_ID,
   })),
 
   // The caller's role in the org their tenant calls resolve to — lets the

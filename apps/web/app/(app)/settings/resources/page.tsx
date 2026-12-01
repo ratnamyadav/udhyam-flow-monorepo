@@ -3,6 +3,7 @@
 import { Button, Input, Label } from '@udyamflow/ui';
 import { useEffect, useState } from 'react';
 import { MemberNote, useActiveRole } from '@/components/app-shell/use-role';
+import { ROW_ACTION, ROW_ACTION_DANGER } from '@/lib/row-action';
 import { trpc } from '@/lib/trpc/react';
 
 const SELECT_CLASS =
@@ -103,7 +104,7 @@ export default function ResourcesSettingsPage() {
         }
       >
         <div className="bg-surface border border-border rounded-xl h-fit">
-          <div className="grid grid-cols-1 md:grid-cols-[1fr_180px_160px] px-5 py-3 border-b border-border text-[10px] uppercase tracking-wider text-ink-soft font-mono">
+          <div className="hidden md:grid grid-cols-[1fr_180px_160px] px-5 py-3 border-b border-border text-[10px] uppercase tracking-wider text-ink-soft font-mono">
             <div>Resource</div>
             <div>Location</div>
             <div>Actions</div>
@@ -150,21 +151,21 @@ export default function ResourcesSettingsPage() {
                         <>
                           <button
                             type="button"
-                            className="text-[12px] text-ink-mute hover:text-ink"
+                            className={`text-[12px] ${ROW_ACTION}`}
                             onClick={() => setEditingHours((curr) => (curr === r.id ? null : r.id))}
                           >
                             Hours
                           </button>
                           <button
                             type="button"
-                            className="text-[12px] text-ink-mute hover:text-ink"
+                            className={`text-[12px] ${ROW_ACTION}`}
                             onClick={() => setEditingId(r.id)}
                           >
                             Edit
                           </button>
                           <button
                             type="button"
-                            className="text-[12px] text-ink-mute hover:text-danger"
+                            className={`text-[12px] ${ROW_ACTION_DANGER}`}
                             onClick={() => {
                               if (confirm(`Remove ${r.name}?`)) {
                                 remove.mutate({ id: r.id });

@@ -13,6 +13,7 @@
 // returns a new pair and invalidates the old refresh token, so callers must
 // persist the new pair before doing anything else.
 
+import { env } from '../env';
 import { centsToDecimalString, isoDate } from './money';
 import type { InvoiceDraft, InvoicePayment, IssuedInvoice } from './types';
 
@@ -47,10 +48,10 @@ export type FreshBooksTokens = {
 };
 
 export function freshbooksConfig() {
-  const clientId = process.env.FRESHBOOKS_CLIENT_ID;
-  const clientSecret = process.env.FRESHBOOKS_CLIENT_SECRET;
+  const clientId = env.FRESHBOOKS_CLIENT_ID;
+  const clientSecret = env.FRESHBOOKS_CLIENT_SECRET;
   if (!clientId || !clientSecret) return null;
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
+  const appUrl = env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
   return {
     clientId,
     clientSecret,

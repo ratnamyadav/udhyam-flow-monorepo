@@ -22,8 +22,9 @@ export default function StepTemplate() {
               <button
                 key={t.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => patch({ templateId: t.id })}
-                className="text-left bg-surface border rounded-xl p-5 transition-all hover:border-border-strong"
+                className="relative text-left bg-surface border rounded-xl p-5 transition-all hover:border-border-strong"
                 style={{
                   borderColor: active
                     ? 'var(--color-ink, #1a1815)'
@@ -31,6 +32,14 @@ export default function StepTemplate() {
                   boxShadow: active ? '0 0 0 4px rgba(26,24,21,0.06)' : undefined,
                 }}
               >
+                {active && (
+                  <span
+                    aria-hidden
+                    className="absolute top-4 right-4 w-6 h-6 rounded-full bg-ink text-bg grid place-items-center text-xs"
+                  >
+                    ✓
+                  </span>
+                )}
                 <div className="w-9 h-9 rounded-lg bg-surface-mute grid place-items-center text-base text-ink mb-4">
                   {PROFESSIONS[t.id].icon}
                 </div>

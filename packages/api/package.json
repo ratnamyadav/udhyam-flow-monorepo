@@ -23,6 +23,7 @@
     "@trpc/server": "catalog:",
     "@udyamflow/auth": "workspace:*",
     "@udyamflow/db": "workspace:*",
+    "@udyamflow/env": "workspace:*",
     "@udyamflow/notifications": "workspace:*",
     "@udyamflow/storage": "workspace:*",
     "@udyamflow/tokens": "workspace:*",

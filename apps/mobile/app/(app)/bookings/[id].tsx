@@ -32,8 +32,16 @@ export default function BookingDetailScreen() {
   const noShow = trpc.booking.markNoShow.useMutation({ onSuccess: onDone });
   const complete = trpc.booking.markComplete.useMutation({ onSuccess: onDone });
   const markPaid = trpc.booking.markPaid.useMutation({ onSuccess: onDone });
-  const busy = cancel.isPending || noShow.isPending || complete.isPending || markPaid.isPending;
-  const mutationError = cancel.error ?? noShow.error ?? complete.error ?? markPaid.error;
+  // Undo for a mistaken "Mark complete" / "Mark no-show" tap.
+  const reopen = trpc.booking.reopen.useMutation({ onSuccess: onDone });
+  const busy =
+    cancel.isPending ||
+    noShow.isPending ||
+    complete.isPending ||
+    markPaid.isPending ||
+    reopen.isPending;
+  const mutationError =
+    cancel.error ?? noShow.error ?? complete.error ?? markPaid.error ?? reopen.error;
 
   if (query.isLoading) {
     return (
@@ -67,6 +75,7 @@ export default function BookingDetailScreen() {
     noShow.reset();
     complete.reset();
     markPaid.reset();
+    reopen.reset();
   }
 
   function confirmCancel() {
@@ -258,6 +267,24 @@ export default function BookingDetailScreen() {
                 onPress={confirmCancel}
               />
             </View>
+          </>
+        ) : null}
+
+        {booking.status === 'completed' || booking.status === 'no_show' ? (
+          <>
+            <SectionLabel>Actions</SectionLabel>
+            <Text className="text-sm text-ink-mute mb-3">
+              Marked {booking.status === 'completed' ? 'complete' : 'as a no-show'} by mistake?
+            </Text>
+            <Button
+              label="Mark as confirmed again"
+              busy={reopen.isPending}
+              disabled={busy}
+              onPress={() => {
+                resetErrors();
+                reopen.mutate({ id: booking.id });
+              }}
+            />
           </>
         ) : null}
       </ResponsiveContent>

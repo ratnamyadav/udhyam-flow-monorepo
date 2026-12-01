@@ -16,14 +16,38 @@ export async function createTRPCContext(opts: { headers: Headers }): Promise<Con
   return { db, session, headers: opts.headers };
 }
 
+// "customerEmail" → "Customer email".
+function fieldLabel(path: readonly PropertyKey[]): string {
+  const key = [...path].reverse().find((p): p is string => typeof p === 'string');
+  if (!key) return '';
+  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * Input validation failures carry the raw zod issue list (JSON) as their
+ * message, which every client renders as-is. Replace it with sentences like
+ * "Customer email: Invalid email address". Field-level detail stays in
+ * `data.zodError` for forms that map errors onto inputs.
+ */
+export function readableZodMessage(error: ZodError): string {
+  const lines = error.issues.map((issue) => {
+    const label = fieldLabel(issue.path);
+    return label ? `${label}: ${issue.message}` : issue.message;
+  });
+  return [...new Set(lines)].slice(0, 2).join('. ');
+}
+
 const t = initTRPC.context<Context>().create({
   transformer: superjson,
   errorFormatter({ shape, error }) {
+    const zod = error.cause instanceof ZodError ? error.cause : null;
     return {
       ...shape,
+      message: zod ? readableZodMessage(zod) : shape.message,
       data: {
         ...shape.data,
-        zodError: error.cause instanceof ZodError ? error.cause.flatten() : null,
+        zodError: zod ? zod.flatten() : null,
       },
     };
   },

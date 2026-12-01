@@ -161,6 +161,27 @@ export default function DashboardScreen() {
           </View>
         </View>
 
+        {resources.data && resources.data.length === 0 ? (
+          <View className="mt-7 bg-surface border border-border rounded-xl p-5">
+            <Text className="text-base text-ink font-medium">Nobody to book yet</Text>
+            <Text className="text-sm text-ink-mute mt-1 leading-relaxed">
+              Customers choose a person or place and a time. Add your first one — it takes a minute,
+              and your booking page starts taking bookings right away.
+            </Text>
+            <View className="mt-4">
+              <Button
+                tone="primary"
+                label="Add who takes bookings"
+                icon={<Feather name="user-plus" size={16} color="#fbfaf8" />}
+                onPress={() => {
+                  haptic.tap();
+                  router.push({ pathname: '/setup/team', params: { from: 'dashboard' } });
+                }}
+              />
+            </View>
+          </View>
+        ) : null}
+
         {current || next ? (
           <View className="mt-7 gap-2">
             {current ? (

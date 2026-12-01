@@ -1,5 +1,6 @@
 import { type Db, schema } from '@udyamflow/db';
 import { eq, inArray } from 'drizzle-orm';
+import { env } from './env';
 import { formatInTz } from './lib/time';
 
 // Staff push notifications for the owner app (Expo push service). Like the
@@ -90,8 +91,8 @@ async function sendExpoPush(db: Db, messages: PushMessage[]): Promise<void> {
     accept: 'application/json',
     'content-type': 'application/json',
   };
-  if (process.env.EXPO_ACCESS_TOKEN) {
-    headers.authorization = `Bearer ${process.env.EXPO_ACCESS_TOKEN}`;
+  if (env.EXPO_ACCESS_TOKEN) {
+    headers.authorization = `Bearer ${env.EXPO_ACCESS_TOKEN}`;
   }
   for (let i = 0; i < messages.length; i += 100) {
     const chunk = messages.slice(i, i + 100);

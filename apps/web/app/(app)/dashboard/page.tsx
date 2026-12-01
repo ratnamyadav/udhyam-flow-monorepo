@@ -1,9 +1,11 @@
 'use client';
 
 import { PROFESSIONS, type ProfessionId } from '@udyamflow/tokens';
+import Link from 'next/link';
 import { useState } from 'react';
 import { useActiveRole } from '@/components/app-shell/use-role';
 import { NewBookingButton } from '@/components/bookings/staff-booking';
+import { statusLabel } from '@/lib/booking-status';
 import { addDaysYmd, formatTimeInZone } from '@/lib/timezones';
 import { trpc } from '@/lib/trpc/react';
 
@@ -146,7 +148,7 @@ export default function DashboardPage() {
 
   return (
     <div className="px-4 sm:px-8 lg:px-12 py-8 sm:py-10 max-w-[1280px] mx-auto">
-      <div className="flex items-end justify-between mb-7">
+      <div className="flex flex-wrap items-end justify-between gap-4 mb-7">
         <div>
           <div className="text-[11px] text-ink-soft uppercase tracking-wider mb-2 font-mono">
             {(locations.data?.length ?? 0) > 1 ? (
@@ -179,7 +181,7 @@ export default function DashboardPage() {
             })}
           </h1>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={exportCsv}
@@ -274,7 +276,7 @@ export default function DashboardPage() {
                     className="text-[10px] px-2 py-0.5 rounded font-medium uppercase tracking-wider"
                     style={{ background: 'var(--accent-soft)', color: 'var(--accent-ink)' }}
                   >
-                    {b.status.replace('_', ' ')}
+                    {statusLabel(b.status)}
                   </span>
                 </div>
               ))}
@@ -308,8 +310,14 @@ export default function DashboardPage() {
               </div>
             ) : (
               <div className="text-[12px] text-ink-mute">
-                Add {profession.resourcePlural.toLowerCase()} from Settings to start taking
-                bookings.
+                Nobody to book yet.{' '}
+                <Link
+                  href="/settings/resources"
+                  className="text-ink font-medium underline underline-offset-2"
+                >
+                  Add your first {profession.resourceLabel.toLowerCase()}
+                </Link>{' '}
+                to start taking bookings.
               </div>
             )}
           </div>

@@ -10,6 +10,7 @@
 //
 // Amounts on the wire are decimal rupees; callers pass paise and we convert.
 
+import { env as cfEnv } from '../env';
 import { paiseToRupees } from './status';
 
 export const CASHFREE_SUBSCRIPTIONS_API_VERSION = '2026-01-01';
@@ -227,9 +228,9 @@ export class CashfreeSubscriptionsClient {
 export function cashfreeSubscriptionsFromEnv(
   fetchImpl?: FetchLike,
 ): CashfreeSubscriptionsClient | null {
-  const clientId = process.env.CASHFREE_CLIENT_ID;
-  const clientSecret = process.env.CASHFREE_CLIENT_SECRET;
+  const clientId = cfEnv.CASHFREE_CLIENT_ID;
+  const clientSecret = cfEnv.CASHFREE_CLIENT_SECRET;
   if (!clientId || !clientSecret) return null;
-  const env: CashfreeEnv = process.env.CASHFREE_ENV === 'production' ? 'production' : 'sandbox';
+  const env: CashfreeEnv = cfEnv.CASHFREE_ENV === 'production' ? 'production' : 'sandbox';
   return new CashfreeSubscriptionsClient({ clientId, clientSecret, env, fetch: fetchImpl });
 }

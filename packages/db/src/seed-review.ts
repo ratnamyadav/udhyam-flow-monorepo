@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import { isConflictError } from './atomic';
 import { db } from './client';
+import { env } from './env';
 import {
   booking,
   location,
@@ -78,10 +79,8 @@ function istInstant(date: string, hhmm: string): Date {
 }
 
 async function main() {
-  const reviewEmail = (process.env.REVIEW_LOGIN_EMAIL ?? 'appreview@udyamflow.com')
-    .trim()
-    .toLowerCase();
-  if (!process.env.REVIEW_LOGIN_CODE) {
+  const reviewEmail = (env.REVIEW_LOGIN_EMAIL ?? 'appreview@udyamflow.com').trim().toLowerCase();
+  if (!env.REVIEW_LOGIN_CODE) {
     console.warn('! REVIEW_LOGIN_CODE is not set: the reviewer will not be able to sign in.');
   }
 

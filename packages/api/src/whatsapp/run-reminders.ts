@@ -1,6 +1,7 @@
 import { type Db, schema } from '@udyamflow/db';
 import { sendSMS, sendWhatsApp } from '@udyamflow/notifications';
 import { and, eq, gte, isNotNull, isNull, lt, or } from 'drizzle-orm';
+import { env } from '../env';
 import { bookingUrlFor } from '../source';
 import { buildReminderMessages, formatWhen, needsPayLink, reminderWindow } from './reminders';
 
@@ -18,9 +19,7 @@ export type ReminderRunResult = { scanned: number; sent: number; skipped: number
 
 // Mirrors pickProvider() in router/payment.ts: INR → Cashfree, else Stripe.
 function providerConfiguredFor(currency: string): boolean {
-  return currency.toUpperCase() === 'INR'
-    ? !!process.env.CASHFREE_CLIENT_ID
-    : !!process.env.STRIPE_SECRET_KEY;
+  return currency.toUpperCase() === 'INR' ? !!env.CASHFREE_CLIENT_ID : !!env.STRIPE_SECRET_KEY;
 }
 
 export async function runReminders(
@@ -123,13 +122,13 @@ export async function runReminders(
       if (b.enableWhatsapp) {
         await senders.whatsApp({ to: b.customerPhone, ...messages.whatsapp });
       } else {
-        if (!process.env.MSG91_SMS_REMINDER_TEMPLATE_ID && process.env.MSG91_AUTH_KEY) {
+        if (!env.MSG91_SMS_REMINDER_TEMPLATE_ID && env.MSG91_AUTH_KEY) {
           throw new Error('MSG91_SMS_REMINDER_TEMPLATE_ID is required for SMS reminders');
         }
         await senders.sms({
           to: b.customerPhone,
           ...messages.sms,
-          templateId: process.env.MSG91_SMS_REMINDER_TEMPLATE_ID,
+          templateId: env.MSG91_SMS_REMINDER_TEMPLATE_ID,
         });
       }
       result.sent++;

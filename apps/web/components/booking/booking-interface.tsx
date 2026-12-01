@@ -291,6 +291,11 @@ export function BookingInterface({
       setFormError('Please choose a service.');
       return;
     }
+    const email = customerEmail.trim();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setFormError('Enter a valid email address, or leave it empty.');
+      return;
+    }
     setFormError(null);
     create.mutate({
       orgSlug,
@@ -687,8 +692,8 @@ export function BookingInterface({
           <div className="border-t border-border my-5 md:my-7" />
           <div className="text-[12px] text-ink-mute leading-relaxed">
             {profession.slotLabel}s last{' '}
-            <strong>{service?.durationMin ?? profession.slotDuration} minutes</strong>. Cancel
-            anytime up to 24h before.
+            <strong>{service?.durationMin ?? profession.slotDuration} minutes</strong>. To change or
+            cancel a booking, contact the business directly.
           </div>
         </aside>
         <main className={`min-w-0 px-4 py-6 sm:p-6 md:p-8 ${dense ? '' : 'lg:p-12'}`}>

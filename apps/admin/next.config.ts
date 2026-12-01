@@ -1,12 +1,10 @@
-import path from 'node:path';
-import { loadEnvConfig } from '@next/env';
+// Load the monorepo-root .env first: @udyamflow/env/next validates
+// process.env as soon as it is imported, and import order is evaluation order.
+import './load-root-env';
 import { withSentryConfig } from '@sentry/nextjs';
-import { getServerEnv } from '@udyamflow/env/server';
+// Validates every env var at boot.
+import { env } from '@udyamflow/env/next';
 import type { NextConfig } from 'next';
-
-loadEnvConfig(path.resolve(__dirname, '../..'));
-
-getServerEnv();
 
 const config: NextConfig = {
   reactStrictMode: true,
@@ -26,8 +24,8 @@ export default withSentryConfig(config, {
   silent: true,
   disableLogger: true,
   widenClientFileUpload: true,
-  authToken: process.env.SENTRY_AUTH_TOKEN,
-  org: process.env.SENTRY_ORG,
-  project: process.env.SENTRY_PROJECT,
-  sourcemaps: { disable: !process.env.SENTRY_AUTH_TOKEN },
+  authToken: env.SENTRY_AUTH_TOKEN,
+  org: env.SENTRY_ORG,
+  project: env.SENTRY_PROJECT,
+  sourcemaps: { disable: !env.SENTRY_AUTH_TOKEN },
 });

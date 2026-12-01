@@ -104,7 +104,11 @@ export function EmailCodeForm({
           />
         </div>
 
-        {error && <div className="text-[13px] text-danger">{error}</div>}
+        {error && (
+          <div role="alert" className="text-[13px] text-danger">
+            {error}
+          </div>
+        )}
 
         <Button type="submit" disabled={pending || code.length !== 6} className="w-full">
           {pending ? 'Checking…' : submitLabel}
@@ -159,7 +163,11 @@ export function EmailCodeForm({
         />
       </div>
 
-      {error && <div className="text-[13px] text-danger">{error}</div>}
+      {error && (
+        <div role="alert" className="text-[13px] text-danger">
+          {error}
+        </div>
+      )}
 
       <Button type="submit" disabled={pending} className="w-full">
         {pending ? 'Sending code…' : 'Email me a code'}

@@ -3,9 +3,10 @@
 // complete — Stripe Connect (chargesEnabled) or a Cashfree Easy Split
 // vendor (ACTIVE). Until then we fall back to the platform account.
 
-import { getServerEnv } from '@udyamflow/env/server';
+import { env } from '@udyamflow/env/next';
 import { CashfreePayoutCard } from '@/components/payments/cashfree-payout-card';
 import { StripeConnectCard } from '@/components/payments/stripe-connect-card';
+import { getSession } from '@/lib/auth-server';
 
 const STRIPE_EVENTS = [
   'checkout.session.completed',
@@ -22,11 +23,13 @@ const STRIPE_INVOICE_EVENTS = [
   'invoice.finalized',
 ];
 
-export default function PaymentsSettingsPage() {
-  // Read at request time so on/off badges reflect deployed env, not build env.
-  const env = getServerEnv();
+export default async function PaymentsSettingsPage() {
+  // Webhook wiring is platform setup, not something a business owner can act
+  // on: only platform staff (user.role === 'admin') see it.
+  const session = await getSession();
+  const platformStaff = (session?.user as { role?: string } | undefined)?.role === 'admin';
   const stripeReady = !!env.STRIPE_SECRET_KEY && !!env.STRIPE_WEBHOOK_SECRET;
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? '';
+  const appUrl = env.NEXT_PUBLIC_APP_URL ?? '';
 
   return (
     <div className="px-4 sm:px-8 lg:px-12 py-8 sm:py-10 max-w-[1280px] mx-auto">
@@ -48,47 +51,50 @@ export default function PaymentsSettingsPage() {
         <CashfreePayoutCard />
       </div>
 
-      <div className="mt-8 bg-surface border border-border rounded-xl p-5 max-w-[860px]">
-        <div className="text-[12px] uppercase tracking-wider font-mono text-ink-soft mb-2">
-          Webhook endpoints
-        </div>
-        <div className="text-[13px] text-ink space-y-4">
-          <div>
-            <div className="font-medium">Stripe — two endpoints, same URL</div>
-            <div className="font-mono mt-1 break-all">
-              POST {appUrl}/api/payments/stripe/webhook
+      {platformStaff && (
+        <div className="mt-8 bg-surface border border-border rounded-xl p-5 max-w-[860px]">
+          <div className="text-[12px] uppercase tracking-wider font-mono text-ink-soft mb-2">
+            Webhook endpoints (visible to platform staff only)
+          </div>
+          <div className="text-[13px] text-ink space-y-4">
+            <div>
+              <div className="font-medium">Stripe — two endpoints, same URL</div>
+              <div className="font-mono mt-1 break-all">
+                POST {appUrl}/api/payments/stripe/webhook
+              </div>
+              <ol className="text-[12px] text-ink-mute mt-2 space-y-1.5 list-decimal pl-5">
+                <li>
+                  <strong className="text-ink">Platform endpoint</strong> ("Events on your
+                  account"): <EventList events={STRIPE_EVENTS} />. Put its signing secret in{' '}
+                  <span className="font-mono">STRIPE_WEBHOOK_SECRET</span>.
+                </li>
+                <li>
+                  <strong className="text-ink">Connect endpoint</strong> ("Events on connected
+                  accounts"): the same events plus{' '}
+                  <span className="font-mono">account.updated</span>. Put its signing secret in{' '}
+                  <span className="font-mono">STRIPE_CONNECT_WEBHOOK_SECRET</span>.
+                </li>
+              </ol>
+              <div className="text-[12px] text-ink-mute mt-2">
+                Using built-in Stripe invoicing? Also subscribe the Connect endpoint to{' '}
+                <EventList events={STRIPE_INVOICE_EVENTS} />.
+              </div>
             </div>
-            <ol className="text-[12px] text-ink-mute mt-2 space-y-1.5 list-decimal pl-5">
-              <li>
-                <strong className="text-ink">Platform endpoint</strong> ("Events on your account"):{' '}
-                <EventList events={STRIPE_EVENTS} />. Put its signing secret in{' '}
-                <span className="font-mono">STRIPE_WEBHOOK_SECRET</span>.
-              </li>
-              <li>
-                <strong className="text-ink">Connect endpoint</strong> ("Events on connected
-                accounts"): the same events plus <span className="font-mono">account.updated</span>.
-                Put its signing secret in{' '}
-                <span className="font-mono">STRIPE_CONNECT_WEBHOOK_SECRET</span>.
-              </li>
-            </ol>
-            <div className="text-[12px] text-ink-mute mt-2">
-              Using built-in Stripe invoicing? Also subscribe the Connect endpoint to{' '}
-              <EventList events={STRIPE_INVOICE_EVENTS} />.
+            <div>
+              <div className="font-medium">Cashfree</div>
+              <div className="font-mono mt-1 break-all">
+                POST {appUrl}/api/payments/cashfree/webhook
+              </div>
+              <div className="text-[12px] text-ink-mute mt-1">
+                Set this as the payment webhook in the platform's Cashfree dashboard (payouts to
+                your account happen through Easy Split). Every request is signature-verified with{' '}
+                <span className="font-mono">CASHFREE_CLIENT_SECRET</span> before a booking is
+                updated.
+              </div>
             </div>
           </div>
-          <div>
-            <div className="font-medium">Cashfree</div>
-            <div className="font-mono mt-1 break-all">
-              POST {appUrl}/api/payments/cashfree/webhook
-            </div>
-            <div className="text-[12px] text-ink-mute mt-1">
-              Set this as the payment webhook in the platform's Cashfree dashboard (payouts to your
-              account happen through Easy Split). Every request is signature-verified with{' '}
-              <span className="font-mono">CASHFREE_CLIENT_SECRET</span> before a booking is updated.
-            </div>
-          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { schema } from '@udyamflow/db';
 import { and, desc, eq, gte, sql } from 'drizzle-orm';
+import { env } from '../env';
 import { bookingUrlFor, SHARE_SOURCES } from '../source';
 import { router, tenantProcedure } from '../trpc';
 
@@ -9,7 +10,7 @@ import { router, tenantProcedure } from '../trpc';
 // source brought in. Source comes from `booking.source`, set from the
 // `?source=` param on the public booking page.
 
-const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
+const APP_URL = env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const channelsRouter = router({

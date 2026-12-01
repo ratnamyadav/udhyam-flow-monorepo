@@ -3,13 +3,12 @@
 // reflects the deployed env, like the payments page.
 
 import { db, schema } from '@udyamflow/db';
-import { getServerEnv } from '@udyamflow/env/server';
+import { env } from '@udyamflow/env/next';
 import { eq } from 'drizzle-orm';
 import { MembershipsSettings } from '@/components/memberships/memberships-settings';
 import { getActiveOrgId } from '@/lib/auth-server';
 
 export default async function MembershipsSettingsPage() {
-  const env = getServerEnv();
   const missing = [
     !env.CASHFREE_CLIENT_ID && 'CASHFREE_CLIENT_ID',
     !env.CASHFREE_CLIENT_SECRET && 'CASHFREE_CLIENT_SECRET',

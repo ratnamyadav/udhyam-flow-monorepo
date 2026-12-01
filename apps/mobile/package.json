@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@expo/vector-icons": "catalog:",
+    "@t3-oss/env-core": "catalog:",
     "@tanstack/react-query": "catalog:",
     "@trpc/client": "catalog:",
     "@trpc/react-query": "catalog:",
@@ -43,7 +44,8 @@
     "react-native-web": "catalog:",
     "react-native-worklets": "catalog:",
     "superjson": "catalog:",
-    "tailwindcss": "catalog:"
+    "tailwindcss": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@babel/core": "7.29.7",

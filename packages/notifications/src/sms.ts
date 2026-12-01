@@ -1,3 +1,5 @@
+import { env } from './env';
+
 // MSG91 SMS sender. Uses MSG91's Flow API — the `flow_id` is the template id
 // (templates must be DLT-approved in India). Falls back to console.log in dev
 // when MSG91_AUTH_KEY is unset.
@@ -25,9 +27,9 @@ function normalizePhone(raw: string): string {
 }
 
 export async function sendSMS({ to, body, variables, templateId }: SendSmsArgs): Promise<void> {
-  const authKey = process.env.MSG91_AUTH_KEY;
-  const flowId = templateId ?? process.env.MSG91_SMS_TEMPLATE_ID;
-  const sender = process.env.MSG91_SMS_SENDER;
+  const authKey = env.MSG91_AUTH_KEY;
+  const flowId = templateId ?? env.MSG91_SMS_TEMPLATE_ID;
+  const sender = env.MSG91_SMS_SENDER;
 
   if (!authKey || !flowId) {
     console.log('────── sms (no MSG91 config) ──────');

@@ -27,6 +27,12 @@ catalogs:
     '@sentry/nextjs':
       specifier: 10.21.0
       version: 10.21.0
+    '@t3-oss/env-core':
+      specifier: 0.13.11
+      version: 0.13.11
+    '@t3-oss/env-nextjs':
+      specifier: 0.13.11
+      version: 0.13.11
     '@tailwindcss/postcss':
       specifier: 4.2.4
       version: 4.2.4
@@ -274,6 +280,9 @@ importers:
       '@expo/vector-icons':
         specifier: 'catalog:'
         version: 15.1.1(expo-font@57.0.4)(react-native@0.86.3(@babel/core@7.29.7)(@react-native/metro-config@0.86.3(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+      '@t3-oss/env-core':
+        specifier: 'catalog:'
+        version: 0.13.11(typescript@6.0.3)(zod@4.3.6)
       '@tanstack/react-query':
         specifier: 'catalog:'
         version: 5.100.5(react@19.2.3)
@@ -367,6 +376,9 @@ importers:
       tailwindcss:
         specifier: 'catalog:'
         version: 4.2.4
+      zod:
+        specifier: 'catalog:'
+        version: 4.3.6
     devDependencies:
       '@babel/core':
         specifier: 7.29.7
@@ -495,6 +507,9 @@ importers:
       '@udyamflow/db':
         specifier: workspace:*
         version: link:../db
+      '@udyamflow/env':
+        specifier: workspace:*
+        version: link:../env
       '@udyamflow/notifications':
         specifier: workspace:*
         version: link:../notifications
@@ -550,6 +565,9 @@ importers:
       '@udyamflow/db':
         specifier: workspace:*
         version: link:../db
+      '@udyamflow/env':
+        specifier: workspace:*
+        version: link:../env
       '@udyamflow/notifications':
         specifier: workspace:*
         version: link:../notifications
@@ -581,6 +599,9 @@ importers:
       '@neondatabase/serverless':
         specifier: 'catalog:'
         version: 1.1.0
+      '@udyamflow/env':
+        specifier: workspace:*
+        version: link:../env
       '@udyamflow/tokens':
         specifier: workspace:*
         version: link:../tokens
@@ -615,6 +636,12 @@ importers:
 
   packages/env:
     dependencies:
+      '@t3-oss/env-core':
+        specifier: 'catalog:'
+        version: 0.13.11(typescript@6.0.3)(zod@4.3.6)
+      '@t3-oss/env-nextjs':
+        specifier: 'catalog:'
+        version: 0.13.11(typescript@6.0.3)(zod@4.3.6)
       zod:
         specifier: 'catalog:'
         version: 4.3.6
@@ -631,8 +658,15 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.4(@types/node@22.10.10)(jiti@2.6.1)(lightningcss@1.32.0)(terser@5.46.2)(tsx@4.21.0)(yaml@2.8.3)
 
   packages/notifications:
+    dependencies:
+      '@udyamflow/env':
+        specifier: workspace:*
+        version: link:../env
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -655,6 +689,9 @@ importers:
       '@aws-sdk/s3-request-presigner':
         specifier: 'catalog:'
         version: 3.940.0
+      '@udyamflow/env':
+        specifier: workspace:*
+        version: link:../env
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -3392,6 +3429,40 @@ packages:
 
   '@swc/helpers@0.5.23':
     resolution: {integrity: sha512-5lSsMOTXURePglDfvuAQUqkGek9Hg2kksOYay2m0+XR++b2NWYL/4sWyuvVBIs8oKnJaxkdi9whaL/sqN13afw==}
+
+  '@t3-oss/env-core@0.13.11':
+    resolution: {integrity: sha512-sM7GYY+KL7H/Hl0BE0inWfk3nRHZOLhmVn7sHGxaZt9FAR6KqREXAE+6TqKfiavfXmpRxO/OZ2QgKRd+oiBYRQ==}
+    peerDependencies:
+      arktype: ^2.1.0
+      typescript: '>=5.0.0'
+      valibot: ^1.0.0-beta.7 || ^1.0.0
+      zod: ^3.24.0 || ^4.0.0
+    peerDependenciesMeta:
+      arktype:
+        optional: true
+      typescript:
+        optional: true
+      valibot:
+        optional: true
+      zod:
+        optional: true
+
+  '@t3-oss/env-nextjs@0.13.11':
+    resolution: {integrity: sha512-NC+3j7YWgpzdFu1t5y/8wqibTK0lm5RS4bjXA1n8uwik3wIR4iZM4Fa+U2BaMa5k3Qk8RZiYhoAIX0WogmGkzg==}
+    peerDependencies:
+      arktype: ^2.1.0
+      typescript: '>=5.0.0'
+      valibot: ^1.0.0-beta.7 || ^1.0.0
+      zod: ^3.24.0 || ^4.0.0
+    peerDependenciesMeta:
+      arktype:
+        optional: true
+      typescript:
+        optional: true
+      valibot:
+        optional: true
+      zod:
+        optional: true
 
   '@tailwindcss/node@4.2.4':
     resolution: {integrity: sha512-Ai7+yQPxz3ddrDQzFfBKdHEVBg0w3Zl83jnjuwxnZOsnH9pGn93QHQtpU0p/8rYWxvbFZHneni6p1BSLK4DkGA==}
@@ -9545,7 +9616,9 @@ snapshots:
       metro-runtime: 0.84.5
     transitivePeerDependencies:
       - '@babel/core'
+      - bufferutil
       - supports-color
+      - utf-8-validate
 
   '@react-native/normalize-colors@0.74.89': {}
 
@@ -10094,6 +10167,18 @@ snapshots:
   '@swc/helpers@0.5.23':
     dependencies:
       tslib: 2.8.1
+
+  '@t3-oss/env-core@0.13.11(typescript@6.0.3)(zod@4.3.6)':
+    optionalDependencies:
+      typescript: 6.0.3
+      zod: 4.3.6
+
+  '@t3-oss/env-nextjs@0.13.11(typescript@6.0.3)(zod@4.3.6)':
+    dependencies:
+      '@t3-oss/env-core': 0.13.11(typescript@6.0.3)(zod@4.3.6)
+    optionalDependencies:
+      typescript: 6.0.3
+      zod: 4.3.6
 
   '@tailwindcss/node@4.2.4':
     dependencies:
@@ -13709,7 +13794,7 @@ snapshots:
       esbuild: 0.27.7
       fdir: 6.5.0(picomatch@4.0.4)
       picomatch: 4.0.4
-      postcss: 8.5.12
+      postcss: 8.5.28
       rollup: 4.62.0
       tinyglobby: 0.2.16
     optionalDependencies:
@@ -13726,7 +13811,7 @@ snapshots:
       esbuild: 0.27.7
       fdir: 6.5.0(picomatch@4.0.4)
       picomatch: 4.0.4
-      postcss: 8.5.12
+      postcss: 8.5.28
       rollup: 4.62.0
       tinyglobby: 0.2.16
     optionalDependencies:

@@ -68,6 +68,7 @@
     "MSG91_WEBHOOK_SECRET",
     "CRON_SECRET"
   ],
+  "globalPassThroughEnv": ["SKIP_ENV_VALIDATION"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],

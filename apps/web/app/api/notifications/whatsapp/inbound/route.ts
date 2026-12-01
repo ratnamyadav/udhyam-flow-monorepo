@@ -1,5 +1,6 @@
 import { handleInboundWhatsApp, secretsMatch } from '@udyamflow/api/whatsapp';
 import { db } from '@udyamflow/db';
+import { env } from '@udyamflow/env/next';
 import { after, type NextRequest } from 'next/server';
 
 // MSG91 inbound WhatsApp webhook — customer taps Confirm / Cancel /
@@ -13,7 +14,7 @@ import { after, type NextRequest } from 'next/server';
 // `after()`, so slow DB/MSG91 calls never make MSG91 retry.
 
 export async function POST(req: NextRequest) {
-  const secret = process.env.MSG91_WEBHOOK_SECRET;
+  const secret = env.MSG91_WEBHOOK_SECRET;
   if (!secret) {
     return new Response('MSG91_WEBHOOK_SECRET not configured', { status: 503 });
   }
@@ -33,7 +34,7 @@ export async function POST(req: NextRequest) {
     if ([...form.keys()].length > 0) body = Object.fromEntries(form);
   }
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? req.nextUrl.origin;
+  const appUrl = env.NEXT_PUBLIC_APP_URL ?? req.nextUrl.origin;
   after(async () => {
     try {
       const { outcome, bookingId } = await handleInboundWhatsApp(db, body, { appUrl });

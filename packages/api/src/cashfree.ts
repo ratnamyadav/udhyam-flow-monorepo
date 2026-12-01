@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { env } from './env';
 
 // Cashfree PG client: orders, refunds, and Easy Split vendors.
 //
@@ -25,18 +26,18 @@ export class CashfreeError extends Error {
 }
 
 export function cashfreeConfigured(): boolean {
-  return !!process.env.CASHFREE_CLIENT_ID && !!process.env.CASHFREE_CLIENT_SECRET;
+  return !!env.CASHFREE_CLIENT_ID && !!env.CASHFREE_CLIENT_SECRET;
 }
 
 export function cashfreeBaseUrl(): string {
-  return process.env.CASHFREE_ENV === 'production'
+  return env.CASHFREE_ENV === 'production'
     ? 'https://api.cashfree.com/pg'
     : 'https://sandbox.cashfree.com/pg';
 }
 
 export function cashfreeCheckoutUrl(paymentSessionId: string): string {
   const host =
-    process.env.CASHFREE_ENV === 'production'
+    env.CASHFREE_ENV === 'production'
       ? 'https://payments.cashfree.com'
       : 'https://payments-test.cashfree.com';
   return `${host}/order/#${paymentSessionId}`;
@@ -45,7 +46,7 @@ export function cashfreeCheckoutUrl(paymentSessionId: string): string {
 // Share of each order settled to the tenant. The platform keeps the rest
 // (e.g. to recover gateway fees). Default: tenant gets 100%.
 export function vendorSplitPercent(): number {
-  const fee = Number(process.env.CASHFREE_PLATFORM_FEE_PERCENT ?? 0);
+  const fee = Number(env.CASHFREE_PLATFORM_FEE_PERCENT ?? 0);
   if (!Number.isFinite(fee) || fee < 0 || fee >= 100) return 100;
   return Math.round((100 - fee) * 100) / 100;
 }
@@ -66,8 +67,8 @@ export async function cashfreeRequest<T>(
   const res = await fetchImpl(`${cashfreeBaseUrl()}${path}`, {
     method,
     headers: {
-      'x-client-id': process.env.CASHFREE_CLIENT_ID ?? '',
-      'x-client-secret': process.env.CASHFREE_CLIENT_SECRET ?? '',
+      'x-client-id': env.CASHFREE_CLIENT_ID ?? '',
+      'x-client-secret': env.CASHFREE_CLIENT_SECRET ?? '',
       'x-api-version': API_VERSION,
       ...(idempotencyKey ? { 'x-idempotency-key': idempotencyKey } : {}),
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),

@@ -26,6 +26,8 @@ export type OnboardingState = {
     currency: 'USD' | 'INR';
   }>;
   organizationId?: string;
+  /** Server message for the booking URL (e.g. already taken), shown on step 1. */
+  slugError?: string;
 };
 
 const DEFAULTS: OnboardingState = {

@@ -11,16 +11,9 @@ import {
   RescheduleDialog,
 } from '@/components/bookings/staff-booking';
 import { SkeletonRow } from '@/components/ui/skeleton';
+import { STATUS_LABELS } from '@/lib/booking-status';
+import { ROW_ACTION, ROW_ACTION_DANGER } from '@/lib/row-action';
 import { trpc } from '@/lib/trpc/react';
-
-const STATUS_LABELS: Record<string, { label: string; color: string }> = {
-  pending_payment: { label: 'Awaiting payment', color: 'var(--color-ink-mute)' },
-  confirmed: { label: 'Confirmed', color: 'var(--accent)' },
-  completed: { label: 'Completed', color: 'var(--color-success, #3d7c4d)' },
-  cancelled: { label: 'Cancelled', color: 'var(--color-ink-mute)' },
-  no_show: { label: 'No-show', color: 'var(--color-danger, #b00020)' },
-  expired: { label: 'Expired', color: 'var(--color-ink-soft)' },
-};
 
 const PAYMENT_LABELS: Record<string, string> = {
   unpaid: 'Due',
@@ -98,9 +91,12 @@ export default function BookingsPage() {
     };
   }
 
+  // Booking id the last Complete / No-show applied to, offered as Undo.
+  const [undoId, setUndoId] = useState<string | null>(null);
   const onDone = (msg?: string) => {
     setActionError(null);
     setActionInfo(msg ?? null);
+    setUndoId(null);
     return utils.booking.invalidate();
   };
   const onError = (err: { message: string }) => {
@@ -122,11 +118,21 @@ export default function BookingsPage() {
     onError,
   });
   const noShow = trpc.booking.markNoShow.useMutation({
-    onSuccess: () => onDone('Marked as no-show.'),
+    onSuccess: async (_res, vars) => {
+      await onDone('Marked as no-show.');
+      setUndoId(vars.id);
+    },
     onError,
   });
   const complete = trpc.booking.markComplete.useMutation({
-    onSuccess: () => onDone('Marked as completed.'),
+    onSuccess: async (_res, vars) => {
+      await onDone('Marked as completed.');
+      setUndoId(vars.id);
+    },
+    onError,
+  });
+  const reopen = trpc.booking.reopen.useMutation({
+    onSuccess: () => onDone('Booking is confirmed again.'),
     onError,
   });
   const refund = trpc.payment.refund.useMutation({
@@ -149,7 +155,12 @@ export default function BookingsPage() {
     },
     onError,
   });
-  const busy = cancel.isPending || noShow.isPending || complete.isPending || refund.isPending;
+  const busy =
+    reopen.isPending ||
+    cancel.isPending ||
+    noShow.isPending ||
+    complete.isPending ||
+    refund.isPending;
 
   function onRefund(b: {
     id: string;
@@ -230,6 +241,7 @@ export default function BookingsPage() {
             />
           </label>
           <select
+            aria-label="Filter by status"
             className={selectClass}
             value={status}
             onChange={(e) => resetPaging(setStatus)(e.target.value as Status)}
@@ -242,11 +254,12 @@ export default function BookingsPage() {
             ))}
           </select>
           <select
+            aria-label="Filter by team member"
             className={selectClass}
             value={resourceId}
             onChange={(e) => resetPaging(setResourceId)(e.target.value)}
           >
-            <option value="">All resources</option>
+            <option value="">Everyone</option>
             {(resources.data ?? []).map((r) => (
               <option key={r.id} value={r.id}>
                 {r.name}
@@ -278,7 +291,19 @@ export default function BookingsPage() {
         </div>
       )}
       {actionInfo && !actionError && (
-        <div className="mb-4 text-[12px] text-success">{actionInfo}</div>
+        <div role="status" className="mb-4 text-[12px] text-success flex items-center gap-3">
+          <span>{actionInfo}</span>
+          {undoId && (
+            <button
+              type="button"
+              className="min-h-8 px-2 rounded-md border border-border text-ink bg-surface hover:bg-surface-mute"
+              onClick={() => reopen.mutate({ id: undoId })}
+              disabled={reopen.isPending}
+            >
+              {reopen.isPending ? 'Undoing…' : 'Undo'}
+            </button>
+          )}
+        </div>
       )}
 
       <div className="bg-surface border border-border rounded-xl overflow-hidden">
@@ -412,7 +437,7 @@ export default function BookingsPage() {
                     b.status !== 'expired' && (
                       <button
                         type="button"
-                        className="text-ink-mute hover:text-ink"
+                        className={ROW_ACTION}
                         onClick={() => createInvoice.mutate({ bookingId: b.id })}
                         disabled={createInvoice.isPending}
                       >
@@ -434,7 +459,7 @@ export default function BookingsPage() {
                     <>
                       <button
                         type="button"
-                        className="text-ink-mute hover:text-ink"
+                        className={ROW_ACTION}
                         onClick={() => complete.mutate({ id: b.id })}
                         disabled={busy}
                       >
@@ -442,7 +467,7 @@ export default function BookingsPage() {
                       </button>
                       <button
                         type="button"
-                        className="text-ink-mute hover:text-ink"
+                        className={ROW_ACTION}
                         onClick={() =>
                           setRescheduling({
                             id: b.id,
@@ -460,7 +485,7 @@ export default function BookingsPage() {
                       </button>
                       <button
                         type="button"
-                        className="text-ink-mute hover:text-danger"
+                        className={ROW_ACTION_DANGER}
                         onClick={() => noShow.mutate({ id: b.id })}
                         disabled={busy}
                       >
@@ -471,7 +496,7 @@ export default function BookingsPage() {
                   {(isConfirmed || isPendingPayment) && (
                     <button
                       type="button"
-                      className="text-ink-mute hover:text-danger"
+                      className={ROW_ACTION_DANGER}
                       onClick={() => {
                         const msg = isPaid
                           ? 'Cancel this booking WITHOUT refunding the customer?'
@@ -486,7 +511,7 @@ export default function BookingsPage() {
                   {isAdmin && isConfirmed && refundable && (
                     <button
                       type="button"
-                      className="text-ink-mute hover:text-danger"
+                      className={ROW_ACTION_DANGER}
                       onClick={() => {
                         if (confirm('Cancel this booking and refund the customer in full?')) {
                           cancel.mutate({ id: b.id, refund: true });
@@ -500,7 +525,7 @@ export default function BookingsPage() {
                   {isAdmin && refundable && (
                     <button
                       type="button"
-                      className="text-ink-mute hover:text-danger"
+                      className={ROW_ACTION_DANGER}
                       onClick={() => onRefund(b)}
                       disabled={busy}
                     >

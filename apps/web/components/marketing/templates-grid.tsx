@@ -10,7 +10,7 @@ export function TemplatesGrid() {
         <div className="lg:sticky lg:top-24">
           <div
             className="text-xs uppercase tracking-wider mb-3.5 font-medium"
-            style={{ color: '#c8704a' }}
+            style={{ color: 'var(--color-highlight)' }}
           >
             One platform · six templates
           </div>

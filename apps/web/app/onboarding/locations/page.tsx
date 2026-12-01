@@ -124,6 +124,20 @@ export default function StepLocations() {
 
       router.push('/onboarding/ready');
     } catch (e) {
+      // Booking URL already taken: fix it where it was typed, not here.
+      if (
+        e &&
+        typeof e === 'object' &&
+        'data' in e &&
+        (e.data as { code?: string } | undefined)?.code === 'CONFLICT'
+      ) {
+        patch({
+          slugError: e instanceof Error ? e.message : 'That booking URL is taken.',
+          locations: allLocations,
+        });
+        router.push('/onboarding/account');
+        return;
+      }
       setError(e instanceof Error ? e.message : 'Could not create workspace');
     } finally {
       setSubmitting(false);
@@ -229,7 +243,7 @@ export default function StepLocations() {
             </div>
             {draftError && <div className="text-[12px] text-danger">{draftError}</div>}
             <Button onClick={addLocal} variant="outline" className="w-full">
-              + Add to list
+              Add location
             </Button>
           </div>
         </div>
@@ -237,7 +251,7 @@ export default function StepLocations() {
       <WizardFooter
         step="locations"
         prevHref="/onboarding/brand"
-        nextLabel={state.organizationId ? 'Continue →' : 'Create workspace →'}
+        nextLabel={state.organizationId ? 'Continue' : 'Create workspace'}
         onNext={commit}
         pending={submitting}
         error={error}

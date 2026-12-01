@@ -4,6 +4,7 @@ import { atomic, type Db, schema } from '@udyamflow/db';
 import { MEMBERSHIP_INTERVALS } from '@udyamflow/db/schema';
 import { and, asc, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { z } from 'zod';
+import { env } from '../env';
 import {
   CashfreeApiError,
   cashfreeSubscriptionsFromEnv,
@@ -24,7 +25,7 @@ import { upsertCustomer } from './customer';
 // public /book/[orgSlug]/memberships page and approve a mandate once.
 
 function appUrl(): string {
-  return process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
+  return env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
 }
 
 function gatewayError(err: unknown): never {
@@ -377,7 +378,7 @@ export const membershipRouter = router({
       // Same rule as one-off INR checkouts (payment.ts): optionally refuse
       // until the tenant's payout vendor is active.
       if (
-        process.env.CASHFREE_REQUIRE_VENDOR === 'true' &&
+        env.CASHFREE_REQUIRE_VENDOR === 'true' &&
         !(await resolveTenantSettlement(ctx.db, org.id))
       ) {
         throw new TRPCError({

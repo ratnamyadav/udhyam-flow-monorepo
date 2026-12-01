@@ -7,7 +7,7 @@
 // Plus the tenant's GST profile and accountant exports (CSV / Tally).
 
 import { GST_STATES } from '@udyamflow/api/gst';
-import { Button, Input, Label } from '@udyamflow/ui';
+import { Button, buttonVariants, Input, Label } from '@udyamflow/ui';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
@@ -498,7 +498,7 @@ function ExportPanel() {
           Gateway of Tally → Import → Transactions.
         </div>
       </div>
-      <div className="flex items-end gap-3">
+      <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1.5">
           <Label htmlFor="ex-from">From</Label>
           <Input id="ex-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
@@ -507,15 +507,11 @@ function ExportPanel() {
           <Label htmlFor="ex-to">To</Label>
           <Input id="ex-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
         </div>
-        <a href={href('csv')}>
-          <Button type="button" variant="outline" size="md">
-            Download CSV
-          </Button>
+        <a href={href('csv')} className={buttonVariants({ variant: 'outline' })}>
+          Download CSV
         </a>
-        <a href={href('tally')}>
-          <Button type="button" variant="outline" size="md">
-            Download Tally XML
-          </Button>
+        <a href={href('tally')} className={buttonVariants({ variant: 'outline' })}>
+          Download Tally XML
         </a>
       </div>
       <button

@@ -23,7 +23,7 @@ export default function PricingPage() {
       <section className="px-4 sm:px-8 lg:px-14 pt-12 sm:pt-20 lg:pt-24 pb-14 max-w-[1100px] mx-auto text-center">
         <div
           className="text-xs uppercase tracking-wider mb-4 font-medium"
-          style={{ color: '#c8704a' }}
+          style={{ color: 'var(--color-highlight)' }}
         >
           Pricing · Launch offer
         </div>
@@ -58,6 +58,7 @@ export default function PricingPage() {
             <button
               key={r}
               type="button"
+              aria-pressed={region === r}
               onClick={() => setRegion(r)}
               className="px-5 py-2 text-[13px] font-medium rounded-full border-none cursor-pointer transition-colors"
               style={{
@@ -89,7 +90,7 @@ export default function PricingPage() {
                 'SMS and WhatsApp reminders when configured',
               ].map((f) => (
                 <li key={f} className="flex items-start gap-2.5">
-                  <span className="text-[#3d7c4d] mt-0.5">✓</span>
+                  <span className="text-success mt-0.5">✓</span>
                   {f}
                 </li>
               ))}
@@ -109,7 +110,7 @@ export default function PricingPage() {
             <div className="flex items-baseline gap-2">
               <span
                 className="text-[20px] text-ink-soft line-through font-mono"
-                style={{ textDecorationColor: '#c8704a' }}
+                style={{ textDecorationColor: 'var(--color-highlight)' }}
               >
                 {p.strike}
               </span>
@@ -131,7 +132,7 @@ export default function PricingPage() {
                 "Today's bookings as CSV",
               ].map((f) => (
                 <li key={f} className="flex items-start gap-2.5">
-                  <span className="text-[#3d7c4d] mt-0.5">✓</span>
+                  <span className="text-success mt-0.5">✓</span>
                   {f}
                 </li>
               ))}

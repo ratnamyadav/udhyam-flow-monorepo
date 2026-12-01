@@ -75,6 +75,7 @@ catalog:
   "@typescript/native-preview": 7.0.0-dev.20260421.2
   "@biomejs/biome": 2.4.13
   turbo: 2.9.6
+  "@t3-oss/env-core": 0.13.11
   "@t3-oss/env-nextjs": 0.13.11
 
   # Misc

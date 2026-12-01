@@ -1,11 +1,12 @@
 import { type Db, schema } from '@udyamflow/db';
 import { eq } from 'drizzle-orm';
 import { cashfreeConfigured } from '../cashfree';
+import { env } from '../env';
 import { getStripe } from '../stripe';
 
 export { getStripe } from '../stripe';
 
-export const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
+export const APP_URL = env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
 
 // How long a paid booking holds its slot while the customer is at checkout.
 // Stripe Checkout sessions must live at least 30 minutes, so the hold is a

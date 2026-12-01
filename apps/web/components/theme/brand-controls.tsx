@@ -1,6 +1,8 @@
 'use client';
 
 import {
+  ACCENT_PRESETS,
+  type AccentPreset,
   deriveAccentPalette,
   FONT_OPTIONS,
   type FontId,
@@ -14,58 +16,9 @@ import { Input } from '@udyamflow/ui';
 // brand step: accent presets, hex color fields, palette warnings and the
 // font picker.
 
-export type AccentPreset = {
-  id: string;
-  label: string;
-  accent: string;
-  accentSoft: string;
-  accentInk: string;
-};
-
-export const ACCENT_PRESETS: AccentPreset[] = [
-  {
-    id: 'teal',
-    label: 'Clinic teal',
-    accent: '#0f766e',
-    accentSoft: '#ccfbf1',
-    accentInk: '#134e4a',
-  },
-  {
-    id: 'violet',
-    label: 'Tutor violet',
-    accent: '#7c3aed',
-    accentSoft: '#ede9fe',
-    accentInk: '#4c1d95',
-  },
-  {
-    id: 'orange',
-    label: 'Sports orange',
-    accent: '#ea580c',
-    accentSoft: '#ffedd5',
-    accentInk: '#7c2d12',
-  },
-  {
-    id: 'blue',
-    label: 'Calm blue',
-    accent: '#0284c7',
-    accentSoft: '#e0f2fe',
-    accentInk: '#0c4a6e',
-  },
-  {
-    id: 'rose',
-    label: 'Salon rose',
-    accent: '#be185d',
-    accentSoft: '#fce7f3',
-    accentInk: '#831843',
-  },
-  {
-    id: 'lime',
-    label: 'Fitness lime',
-    accent: '#65a30d',
-    accentSoft: '#ecfccb',
-    accentInk: '#3f6212',
-  },
-];
+// Presets live in @udyamflow/tokens so the mobile setup flow offers the same
+// colors; re-exported for existing imports.
+export { ACCENT_PRESETS, type AccentPreset } from '@udyamflow/tokens';
 
 export type Palette = { accent: string; accentSoft: string; accentInk: string };
 

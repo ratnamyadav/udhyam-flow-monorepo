@@ -1,3 +1,5 @@
+import { env } from './env';
+
 // MSG91 WhatsApp sender. Uses MSG91's WhatsApp Business API. Falls back to
 // console.log when MSG91_AUTH_KEY + MSG91_WHATSAPP_INTEGRATED_NUMBER unset.
 //
@@ -117,8 +119,8 @@ export async function sendWhatsApp(
   { to, template, params, buttons }: SendWhatsAppArgs,
   opts: SendOptions = {},
 ): Promise<void> {
-  const authKey = process.env.MSG91_AUTH_KEY;
-  const integratedNumber = process.env.MSG91_WHATSAPP_INTEGRATED_NUMBER;
+  const authKey = env.MSG91_AUTH_KEY;
+  const integratedNumber = env.MSG91_WHATSAPP_INTEGRATED_NUMBER;
 
   if (!authKey || !integratedNumber) {
     console.log('────── whatsapp (no MSG91 config) ──────');
@@ -157,8 +159,8 @@ export async function sendWhatsAppText(
   { to, text }: { to: string; text: string },
   opts: SendOptions = {},
 ): Promise<void> {
-  const authKey = process.env.MSG91_AUTH_KEY;
-  const integratedNumber = process.env.MSG91_WHATSAPP_INTEGRATED_NUMBER;
+  const authKey = env.MSG91_AUTH_KEY;
+  const integratedNumber = env.MSG91_WHATSAPP_INTEGRATED_NUMBER;
 
   if (!authKey || !integratedNumber) {
     console.log('────── whatsapp text (no MSG91 config) ──────');

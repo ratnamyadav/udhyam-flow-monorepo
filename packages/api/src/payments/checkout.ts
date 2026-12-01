@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { type Db, schema } from '@udyamflow/db';
 import { and, eq, inArray, lt } from 'drizzle-orm';
 import { CashfreeError, cashfreeCreateOrder, cashfreeGetOrder } from '../cashfree';
+import { env } from '../env';
 import {
   APP_URL,
   CHECKOUT_SESSION_MINUTES,
@@ -128,7 +129,7 @@ export async function openBookingCheckout(
       provider === 'stripe' ? await stripeConnectAccountFor(db, booking.organizationId) : undefined;
     const vendorId =
       provider === 'cashfree' ? await cashfreeVendorFor(db, booking.organizationId) : undefined;
-    if (provider === 'cashfree' && !vendorId && process.env.CASHFREE_REQUIRE_VENDOR === 'true') {
+    if (provider === 'cashfree' && !vendorId && env.CASHFREE_REQUIRE_VENDOR === 'true') {
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
         message: 'This business has not finished setting up online payments yet.',

@@ -11,10 +11,10 @@
   --color-border-strong: #d6d3ca;
   --color-ink: #1a1815;
   --color-ink-mute: #5b574e;
-  --color-ink-soft: #8a857a;
+  --color-ink-soft: #736e62; /* ≥4.5:1 on bg, surface and surface-mute */
   --color-danger: #c14848;
   --color-success: #3d7c4d;
-  --color-highlight: #c8704a;
+  --color-highlight: #a85a36; /* ≥4.5:1 for small text on bg, surface and surface-mute */
 
   /* Tenant accent (overridden per-org via inline CSS vars) */
   --color-accent: #1a1815;
@@ -35,9 +35,10 @@
   --color-border-strong: #3a3833;
   --color-ink: #f4f2ec;
   --color-ink-mute: #a8a39a;
-  --color-ink-soft: #7a766d;
+  --color-ink-soft: #8a867d; /* ≥4.5:1 on dark bg */
   --color-danger: #e07b7b;
   --color-success: #7fb78f;
+  --color-highlight: #c8704a; /* 5.2:1 on dark bg */
 }
 
 /* Density-aware spacing for the authed shell */

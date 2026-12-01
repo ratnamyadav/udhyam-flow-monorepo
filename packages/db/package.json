@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@neondatabase/serverless": "catalog:",
+    "@udyamflow/env": "workspace:*",
     "@udyamflow/tokens": "workspace:*",
     "drizzle-orm": "catalog:"
   },

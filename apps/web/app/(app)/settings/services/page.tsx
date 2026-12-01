@@ -10,6 +10,8 @@ import {
   ServiceGstInputs,
   useSuggestedGst,
 } from '@/components/services/service-gst';
+import { StaffToggle } from '@/components/services/staff-toggle';
+import { ROW_ACTION, ROW_ACTION_DANGER } from '@/lib/row-action';
 import { trpc } from '@/lib/trpc/react';
 
 const SELECT_CLASS =
@@ -123,6 +125,11 @@ export default function ServicesSettingsPage() {
             Settings · Services
           </div>
           <h1 className="text-[32px] font-medium tracking-tight text-ink">Service catalog</h1>
+          {isAdmin && (
+            <p className="text-[14px] text-ink-mute mt-2 max-w-[560px]">
+              Tap a name under a service to offer it with that person. Changes save right away.
+            </p>
+          )}
         </div>
       </div>
 
@@ -153,30 +160,20 @@ export default function ServicesSettingsPage() {
                       <div className="text-[12px] text-ink-mute">{s.description}</div>
                     )}
                     {s.currency === 'INR' && <ServiceGstEditor service={s} />}
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {(resources.data ?? []).map((r) => {
-                        const on = s.resourceIds.includes(r.id);
-                        return (
-                          <button
-                            key={r.id}
-                            type="button"
-                            disabled={!isAdmin || setRes.isPending}
-                            onClick={() => reassign(s.id, s.resourceIds, r.id)}
-                            className="text-[10px] px-2 py-0.5 rounded font-medium uppercase tracking-wider border"
-                            style={{
-                              borderColor: on ? 'var(--accent)' : 'var(--color-border)',
-                              background: on ? 'var(--accent-soft)' : 'transparent',
-                              color: on ? 'var(--accent-ink)' : 'var(--color-ink-mute)',
-                            }}
-                          >
-                            {r.name}
-                          </button>
-                        );
-                      })}
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {(resources.data ?? []).map((r) => (
+                        <StaffToggle
+                          key={r.id}
+                          name={r.name}
+                          on={s.resourceIds.includes(r.id)}
+                          disabled={!isAdmin || setRes.isPending}
+                          onToggle={() => reassign(s.id, s.resourceIds, r.id)}
+                        />
+                      ))}
                     </div>
                     {s.resourceIds.length === 0 && (
                       <div className="mt-1 text-[11px] text-ink-soft">
-                        Offered by every resource — tag some to restrict it.
+                        Offered with everyone. Pick names to limit it to them.
                       </div>
                     )}
                     <OnlineToggle
@@ -194,14 +191,14 @@ export default function ServicesSettingsPage() {
                       <>
                         <button
                           type="button"
-                          className="text-[12px] text-ink-mute hover:text-ink"
+                          className={`text-[12px] ${ROW_ACTION}`}
                           onClick={() => setEditingId(s.id)}
                         >
                           Edit
                         </button>
                         <button
                           type="button"
-                          className="text-[12px] text-ink-mute hover:text-danger"
+                          className={`text-[12px] ${ROW_ACTION_DANGER}`}
                           disabled={remove.isPending}
                           onClick={() => {
                             if (confirm(`Remove ${s.name}?`)) remove.mutate({ id: s.id });
@@ -292,25 +289,18 @@ export default function ServicesSettingsPage() {
             {currency === 'INR' && <ServiceGstInputs value={gstValue} onChange={setGst} />}
             <div className="space-y-1.5">
               <Label>Available with</Label>
-              <div className="flex flex-wrap gap-1">
-                {(resources.data ?? []).map((r) => {
-                  const on = picked.includes(r.id);
-                  return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => toggleResource(r.id)}
-                      className="text-[11px] px-2 py-1 rounded border"
-                      style={{
-                        borderColor: on ? 'var(--accent)' : 'var(--color-border)',
-                        background: on ? 'var(--accent-soft)' : 'transparent',
-                        color: on ? 'var(--accent-ink)' : 'var(--color-ink-mute)',
-                      }}
-                    >
-                      {r.name}
-                    </button>
-                  );
-                })}
+              <div className="flex flex-wrap gap-1.5">
+                {(resources.data ?? []).map((r) => (
+                  <StaffToggle
+                    key={r.id}
+                    name={r.name}
+                    on={picked.includes(r.id)}
+                    onToggle={() => toggleResource(r.id)}
+                  />
+                ))}
+              </div>
+              <div className="text-[11px] text-ink-soft">
+                Leave all off to offer it with everyone.
               </div>
             </div>
             <OnlineToggle checked={isOnline} onChange={setIsOnline} />

@@ -1,3 +1,5 @@
+import { env } from './env';
+
 // Email sender via Resend. Falls back to console logs when RESEND_API_KEY is
 // unset — keeps local dev quiet (no account required) but obvious enough to
 // notice in the terminal.
@@ -9,8 +11,8 @@ type SendArgs = {
 };
 
 export async function sendEmail({ to, subject, html }: SendArgs): Promise<void> {
-  const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.EMAIL_FROM ?? 'UdyamFlow <noreply@udyamflow.com>';
+  const apiKey = env.RESEND_API_KEY;
+  const from = env.EMAIL_FROM ?? 'UdyamFlow <noreply@udyamflow.com>';
 
   if (!apiKey) {
     console.log('────── email (no RESEND_API_KEY) ──────');

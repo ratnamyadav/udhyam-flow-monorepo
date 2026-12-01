@@ -15,7 +15,9 @@
     "lint": "biome check src",
     "check-types": "tsgo --noEmit"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@udyamflow/env": "workspace:*"
+  },
   "devDependencies": {
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",

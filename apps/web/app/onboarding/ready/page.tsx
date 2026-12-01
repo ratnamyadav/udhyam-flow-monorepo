@@ -1,5 +1,7 @@
 'use client';
 
+import { env } from '@udyamflow/env/next';
+import { PROFESSIONS } from '@udyamflow/tokens';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef } from 'react';
@@ -7,7 +9,7 @@ import { useOnboarding } from '@/components/onboarding/store';
 import { StepHeading, WizardFooter } from '@/components/onboarding/wizard-shell';
 
 function bookingUrl(slug: string) {
-  const base = (process.env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com').replace(/\/+$/, '');
+  const base = (env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com').replace(/\/+$/, '');
   return `${base.replace(/^https?:\/\//, '')}/book/${slug}`;
 }
 
@@ -39,19 +41,21 @@ export default function StepReady() {
     );
   }
 
+  const role = PROFESSIONS[state.templateId].resourceLabel.toLowerCase();
+  // The new workspace has nobody to book yet, so that comes first.
   const cards = [
+    {
+      title: `Add your first ${role}`,
+      body: `Customers pick a ${role} and a time. Add one and your booking page can take bookings.`,
+      cta: `Add a ${role}`,
+      href: '/settings/resources',
+    },
     {
       title: 'Your booking page',
       body: `Share ${bookingUrl(slug)} with your customers.`,
       cta: 'Open booking page',
       href: `/book/${slug}`,
       newTab: true,
-    },
-    {
-      title: 'Owner dashboard',
-      body: "Today's bookings, location switcher, and metrics in one place.",
-      cta: 'Open dashboard',
-      href: '/dashboard',
     },
     {
       title: 'Brand settings',
@@ -67,7 +71,7 @@ export default function StepReady() {
         <StepHeading
           kicker="05 / Ready"
           title="Your workspace is ready."
-          subtitle="We've created your organization, applied your brand, and saved your locations. Take it for a spin."
+          subtitle="We've created your workspace, applied your brand, and saved your locations. One more step before customers can book:"
         />
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-[860px]">
           {cards.map((c) => (
@@ -81,7 +85,9 @@ export default function StepReady() {
             >
               <div className="text-sm font-medium text-ink mb-1">{c.title}</div>
               <div className="text-[13px] text-ink-mute leading-relaxed mb-4">{c.body}</div>
-              <div className="text-[13px] text-ink font-medium">{c.cta} →</div>
+              <div className="text-[13px] text-ink font-medium underline underline-offset-4">
+                {c.cta}
+              </div>
             </Link>
           ))}
         </div>

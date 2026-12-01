@@ -1,9 +1,11 @@
+import { env } from '@udyamflow/env/next';
+
 // iOS universal links: lets https://udyamflow.com/book/… open the app
 // (`associatedDomains` in apps/mobile/app.json). Needs APPLE_TEAM_ID.
 const IOS_BUNDLE_ID = 'com.udyamflow.app';
 
 export function GET() {
-  const teamId = process.env.APPLE_TEAM_ID;
+  const teamId = env.APPLE_TEAM_ID;
   if (!teamId) return new Response('Not configured', { status: 404 });
   return Response.json(
     {

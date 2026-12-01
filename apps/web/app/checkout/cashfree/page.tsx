@@ -1,3 +1,4 @@
+import { env } from '@udyamflow/env/next';
 import { notFound } from 'next/navigation';
 import { CashfreePaymentCheckout } from '@/components/payments/cashfree-payment-checkout';
 
@@ -13,7 +14,7 @@ export default async function CashfreeCheckoutPage({
     <main className="max-w-lg mx-auto p-6 py-16">
       <CashfreePaymentCheckout
         sessionId={session}
-        mode={process.env.CASHFREE_ENV === 'production' ? 'production' : 'sandbox'}
+        mode={env.CASHFREE_ENV === 'production' ? 'production' : 'sandbox'}
       />
     </main>
   );

@@ -10,23 +10,22 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins/email-otp';
 import { organization } from 'better-auth/plugins/organization';
+import { env } from './env';
 import { OTP_EXPIRES_IN_SECONDS, OTP_LENGTH, signInCodeEmail } from './otp-email';
 import { reviewLoginCode } from './review-login';
 
-const baseURL = process.env.BETTER_AUTH_URL ?? 'http://localhost:3000';
+const baseURL = env.BETTER_AUTH_URL ?? 'http://localhost:3000';
 
 // Origins allowed to call the auth endpoints (CSRF / origin check). Built
 // from env so production domains work: the web app, the admin app, any
 // extra comma-separated TRUSTED_ORIGINS, and the mobile deep-link scheme.
 const trustedOrigins = [
   baseURL,
-  process.env.NEXT_PUBLIC_APP_URL,
-  process.env.ADMIN_APP_URL,
-  ...(process.env.TRUSTED_ORIGINS ?? '').split(','),
+  env.NEXT_PUBLIC_APP_URL,
+  env.ADMIN_APP_URL,
+  ...(env.TRUSTED_ORIGINS ?? '').split(','),
   'udyamflow://',
-  ...(process.env.NODE_ENV === 'production'
-    ? []
-    : ['http://localhost:3000', 'http://localhost:3001']),
+  ...(env.NODE_ENV === 'production' ? [] : ['http://localhost:3000', 'http://localhost:3001']),
 ]
   .map((o) => o?.trim())
   .filter((o): o is string => !!o);
@@ -35,7 +34,7 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt
 
 export const auth = betterAuth({
   baseURL,
-  secret: process.env.BETTER_AUTH_SECRET,
+  secret: env.BETTER_AUTH_SECRET,
   database: drizzleAdapter(db, {
     provider: 'pg',
     schema: {
@@ -54,11 +53,11 @@ export const auth = betterAuth({
   // account.
   emailAndPassword: { enabled: false },
   // Google sign-in renders only when both client id + secret are set.
-  socialProviders: process.env.GOOGLE_CLIENT_ID
+  socialProviders: env.GOOGLE_CLIENT_ID
     ? {
         google: {
-          clientId: process.env.GOOGLE_CLIENT_ID,
-          clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? '',
+          clientId: env.GOOGLE_CLIENT_ID,
+          clientSecret: env.GOOGLE_CLIENT_SECRET ?? '',
         },
       }
     : undefined,
@@ -142,7 +141,7 @@ export const auth = betterAuth({
       sendVerificationOTP: async ({ email, otp, type }) => {
         if (type !== 'sign-in') return;
         if (reviewLoginCode(email)) return; // nothing to send
-        if (!process.env.RESEND_API_KEY && process.env.NODE_ENV === 'production') {
+        if (!env.RESEND_API_KEY && env.NODE_ENV === 'production') {
           // sendEmail would print the code to the server log instead.
           throw new APIError('SERVICE_UNAVAILABLE', {
             message: 'Email sign-in is not available right now. Please try again later.',
@@ -161,5 +160,5 @@ export type Session = Auth['$Infer']['Session'];
 // Helper for the sign-in / sign-up pages to know whether to render the
 // "Continue with Google" button.
 export const socialProvidersConfigured = {
-  google: !!process.env.GOOGLE_CLIENT_ID,
+  google: !!env.GOOGLE_CLIENT_ID,
 };

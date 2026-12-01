@@ -31,7 +31,7 @@ export default function MarketingLandingPage() {
 
       <section className="px-4 sm:px-8 lg:px-14 pt-12 sm:pt-20 lg:pt-28 pb-20 max-w-[1280px] mx-auto">
         <div className="inline-flex items-center gap-2 text-xs text-ink-mute px-3 py-1 border border-border rounded-full bg-surface mb-8 font-mono">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#3d7c4d]" />
+          <span className="w-1.5 h-1.5 rounded-full bg-success" />
           Free for the first 6 months · No card required
         </div>
 
@@ -109,7 +109,7 @@ export default function MarketingLandingPage() {
                 fontFamily: 'var(--font-fraunces), Georgia, serif',
                 fontWeight: 400,
                 fontStyle: 'italic',
-                color: '#c8704a',
+                color: 'var(--color-highlight)',
               }}
             >
               your business
@@ -152,7 +152,7 @@ export default function MarketingLandingPage() {
           <div>
             <div
               className="text-xs uppercase tracking-wider mb-3.5 font-medium"
-              style={{ color: '#c8704a' }}
+              style={{ color: 'var(--color-highlight)' }}
             >
               Multi-location
             </div>

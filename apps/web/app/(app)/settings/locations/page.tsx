@@ -3,6 +3,7 @@
 import { Button, Input, Label } from '@udyamflow/ui';
 import { useMemo, useState } from 'react';
 import { MemberNote, useActiveRole } from '@/components/app-shell/use-role';
+import { ROW_ACTION, ROW_ACTION_DANGER } from '@/lib/row-action';
 import {
   browserTimezone,
   CURRENCIES,
@@ -113,14 +114,14 @@ export default function LocationsSettingsPage() {
                       <>
                         <button
                           type="button"
-                          className="text-[12px] text-ink-mute hover:text-ink"
+                          className={`text-[12px] ${ROW_ACTION}`}
                           onClick={() => setEditingId(l.id)}
                         >
                           Edit
                         </button>
                         <button
                           type="button"
-                          className="text-[12px] text-ink-mute hover:text-danger"
+                          className={`text-[12px] ${ROW_ACTION_DANGER}`}
                           disabled={remove.isPending}
                           onClick={() => {
                             if (confirm(`Remove ${l.name}? Past bookings are kept.`)) {

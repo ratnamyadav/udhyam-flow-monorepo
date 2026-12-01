@@ -2,6 +2,7 @@ import { schema } from '@udyamflow/db';
 import { isMsg91Configured } from '@udyamflow/notifications';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { env } from '../env';
 import { isExpoPushToken } from '../push';
 import { protectedProcedure, publicProcedure, router } from '../trpc';
 
@@ -16,7 +17,7 @@ const pushTokenInput = z.object({
 export const notificationsRouter = router({
   status: publicProcedure.query(() => ({
     msg91: isMsg91Configured(),
-    resend: !!process.env.RESEND_API_KEY,
+    resend: !!env.RESEND_API_KEY,
   })),
 
   // Called by the mobile app after the user grants notification permission

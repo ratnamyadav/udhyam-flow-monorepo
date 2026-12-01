@@ -9,7 +9,7 @@ export function ThemePreviewCard() {
     <div className="rounded-xl border border-border bg-bg p-7 shadow-[0_12px_32px_rgba(0,0,0,.06)]">
       <div className="flex items-center justify-between mb-6">
         <div className="flex items-center gap-2 text-xs text-ink-mute">
-          <span className="w-1.5 h-1.5 rounded-full bg-[#3d7c4d]" />
+          <span className="w-1.5 h-1.5 rounded-full bg-success" />
           Live preview
         </div>
         <div className="text-[11px] text-ink-soft uppercase tracking-wider font-mono">

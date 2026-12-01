@@ -1,6 +1,6 @@
 'use client';
 
-import { Button } from '@udyamflow/ui';
+import { Button, buttonVariants } from '@udyamflow/ui';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useOnboarding } from './store';
@@ -121,28 +121,30 @@ export function WizardFooter({
       {isFirst || !prevHref ? (
         <span />
       ) : (
-        <Link href={prevHref ?? '#'}>
-          <Button variant="outline" size="md">
-            ← Back
-          </Button>
+        <Link href={prevHref ?? '#'} className={buttonVariants({ variant: 'outline' })}>
+          Back
         </Link>
       )}
-      <div className="flex items-center gap-3">
-        {error && <span className="text-[12px] text-danger">{error}</span>}
+      <div className="flex items-center gap-3 min-w-0">
+        {error && (
+          <span role="alert" className="text-[12px] text-danger text-right">
+            {error}
+          </span>
+        )}
         {isLast ? (
-          <Link href="/dashboard" onClick={onFinish}>
-            <Button>Open dashboard →</Button>
+          <Link href="/dashboard" onClick={onFinish} className={buttonVariants()}>
+            Open dashboard
           </Link>
         ) : onNext ? (
           <Button onClick={() => onNext()} disabled={pending || nextDisabled}>
-            {pending ? 'Saving…' : (nextLabel ?? 'Continue →')}
+            {pending ? 'Saving…' : (nextLabel ?? 'Continue')}
           </Button>
         ) : nextHref ? (
           nextDisabled ? (
-            <Button disabled>{nextLabel ?? 'Continue →'}</Button>
+            <Button disabled>{nextLabel ?? 'Continue'}</Button>
           ) : (
-            <Link href={nextHref}>
-              <Button>{nextLabel ?? 'Continue →'}</Button>
+            <Link href={nextHref} className={buttonVariants()}>
+              {nextLabel ?? 'Continue'}
             </Link>
           )
         ) : null}

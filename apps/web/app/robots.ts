@@ -1,6 +1,7 @@
+import { env } from '@udyamflow/env/next';
 import type { MetadataRoute } from 'next';
 
-const BASE = process.env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com';
+const BASE = env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com';
 
 export default function robots(): MetadataRoute.Robots {
   return {

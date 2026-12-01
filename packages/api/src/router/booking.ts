@@ -977,6 +977,21 @@ export const bookingRouter = router({
       await transition(ctx.db, booking, 'completed');
       return { ok: true as const, status: 'completed' as const };
     }),
+
+  // Undo for a mistaken Complete / No-show tap: back to confirmed. Neither
+  // mark has side effects (no messages, payments or invoices), so this is
+  // safe; cancelled/expired bookings are deliberately not reopenable.
+  reopen: tenantProcedure.input(z.object({ id: z.string() })).mutation(async ({ ctx, input }) => {
+    const booking = await loadOwned(ctx, input.id);
+    if (booking.status !== 'completed' && booking.status !== 'no_show') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'Only completed or no-show bookings can be reopened.',
+      });
+    }
+    await transition(ctx.db, booking, 'confirmed');
+    return { ok: true as const, status: 'confirmed' as const };
+  }),
 });
 
 const ALLOWED_TRANSITIONS: Record<BookingStatus, BookingStatus[]> = {

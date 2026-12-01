@@ -4,6 +4,7 @@
 // fallback can't share state across processes / regions.
 
 import { TRPCError } from '@trpc/server';
+import { env } from './env';
 
 type Bucket = { count: number; resetAt: number };
 const memoryBuckets = new Map<string, Bucket>();
@@ -12,8 +13,8 @@ const MAX_MEMORY_BUCKETS = 10_000;
 let warnedAboutMemory = false;
 
 async function takeUpstash(key: string, limit: number, windowSec: number): Promise<boolean> {
-  const url = process.env.UPSTASH_REDIS_REST_URL!;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN!;
+  const url = env.UPSTASH_REDIS_REST_URL!;
+  const token = env.UPSTASH_REDIS_REST_TOKEN!;
   // INCR + EXPIRE atomically — use Redis pipeline.
   const res = await fetch(`${url}/pipeline`, {
     method: 'POST',
@@ -35,7 +36,7 @@ function sweepMemory(now: number) {
 }
 
 function takeMemory(key: string, limit: number, windowSec: number): boolean {
-  if (!warnedAboutMemory && process.env.NODE_ENV === 'production') {
+  if (!warnedAboutMemory && env.NODE_ENV === 'production') {
     console.warn(
       '[rate-limit] Using in-memory bucket store in production — set UPSTASH_REDIS_REST_URL for cross-instance limits.',
     );
@@ -59,7 +60,7 @@ export async function enforceRateLimit(args: {
   message?: string;
 }): Promise<void> {
   let allowed: boolean;
-  if (process.env.UPSTASH_REDIS_REST_URL) {
+  if (env.UPSTASH_REDIS_REST_URL) {
     try {
       allowed = await takeUpstash(args.key, args.limit, args.windowSec);
     } catch (err) {
@@ -86,7 +87,7 @@ export async function enforceRateLimit(args: {
 // we use `x-real-ip`, then the LAST `x-forwarded-for` hop (appended by the
 // nearest proxy); the first hop is whatever the client claimed.
 export function ipKeyFromHeaders(headers: Headers): string {
-  const trusted = process.env.TRUSTED_IP_HEADER?.toLowerCase();
+  const trusted = env.TRUSTED_IP_HEADER?.toLowerCase();
   if (trusted) {
     const value = headers.get(trusted)?.split(',').pop()?.trim();
     return value || 'unknown';

@@ -6,6 +6,7 @@ import {
   verifyCashfreeSignature,
 } from '@udyamflow/api/memberships';
 import { db } from '@udyamflow/db';
+import { env } from '@udyamflow/env/next';
 import type { NextRequest } from 'next/server';
 
 // Cashfree Subscriptions webhook (mandate status + recurring debits).
@@ -15,7 +16,7 @@ import type { NextRequest } from 'next/server';
 // doesn't retry them forever; payments are idempotent on cf_payment_id.
 
 export async function POST(req: NextRequest) {
-  const secret = process.env.CASHFREE_CLIENT_SECRET;
+  const secret = env.CASHFREE_CLIENT_SECRET;
   if (!secret) {
     return new Response('Cashfree not configured', { status: 503 });
   }

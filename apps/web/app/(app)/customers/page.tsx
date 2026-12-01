@@ -20,6 +20,8 @@ export default function CustomersPage() {
           <h1 className="text-[32px] font-medium tracking-tight text-ink">All customers</h1>
         </div>
         <Input
+          type="search"
+          aria-label="Search customers"
           placeholder="Search name, email, phone…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -40,6 +42,17 @@ export default function CustomersPage() {
             <SkeletonRow cols={4} />
             <SkeletonRow cols={4} />
           </>
+        ) : list.error ? (
+          <div role="alert" className="p-12 text-center text-[13px] text-danger">
+            Couldn't load customers. {list.error.message}{' '}
+            <button
+              type="button"
+              className="underline underline-offset-2"
+              onClick={() => void list.refetch()}
+            >
+              Try again
+            </button>
+          </div>
         ) : list.data && list.data.length > 0 ? (
           list.data.map((c) => (
             <Link
@@ -63,7 +76,9 @@ export default function CustomersPage() {
           ))
         ) : (
           <div className="p-12 text-center text-[13px] text-ink-mute">
-            {query ? 'No customers match that search.' : 'No customers yet.'}
+            {query
+              ? 'No customers match that search.'
+              : 'No customers yet. They appear here after their first booking.'}
           </div>
         )}
       </div>

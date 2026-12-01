@@ -9,7 +9,7 @@ export const palette = {
     borderStrong: '#d6d3ca',
     ink: '#1a1815',
     inkMute: '#5b574e',
-    inkSoft: '#8a857a',
+    inkSoft: '#736e62',
     danger: '#c14848',
     success: '#3d7c4d',
   },

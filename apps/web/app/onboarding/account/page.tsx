@@ -1,5 +1,6 @@
 'use client';
 
+import { env } from '@udyamflow/env/next';
 import { Input, Label } from '@udyamflow/ui';
 import { useEffect } from 'react';
 import { useOnboarding } from '@/components/onboarding/store';
@@ -15,7 +16,7 @@ function slugify(s: string) {
 
 // What customers will visit — shown next to the slug so it's clear what
 // the URL becomes.
-const BOOKING_URL_PREFIX = `${(process.env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com').replace(/^https?:\/\//, '').replace(/\/+$/, '')}/book/`;
+const BOOKING_URL_PREFIX = `${(env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com').replace(/^https?:\/\//, '').replace(/\/+$/, '')}/book/`;
 
 export default function StepAccount() {
   const { state, patch, reset } = useOnboarding();
@@ -74,19 +75,35 @@ export default function StepAccount() {
                       .toLowerCase()
                       .replace(/[^a-z0-9]+/g, '-')
                       .replace(/^-+/, ''),
+                    slugError: undefined,
                   })
                 }
+                aria-invalid={state.slugError ? true : undefined}
+                aria-describedby="slug-help"
                 onBlur={() => patch({ slug: slugify(state.slug) })}
                 className="flex-1 font-mono"
               />
             </div>
-            <div className="text-xs text-ink-soft">
-              Lowercase letters, numbers, and dashes only.
+            <div
+              id="slug-help"
+              role={state.slugError ? 'alert' : undefined}
+              className={`text-xs ${state.slugError ? 'text-danger' : 'text-ink-soft'}`}
+            >
+              {state.slugError ?? 'Lowercase letters, numbers, and dashes only.'}
             </div>
           </div>
         </div>
       </div>
-      <WizardFooter step="account" nextHref="/onboarding/template" nextDisabled={!canContinue} />
+      <WizardFooter
+        step="account"
+        nextHref="/onboarding/template"
+        nextDisabled={!canContinue}
+        error={
+          canContinue || (!state.business && !state.slug)
+            ? null
+            : 'Business name and booking URL need at least 2 characters.'
+        }
+      />
     </>
   );
 }

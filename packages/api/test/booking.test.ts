@@ -245,6 +245,26 @@ describe('booking status transitions', () => {
     });
   });
 
+  it('reopens a mistaken complete / no-show, but never a cancelled booking', async () => {
+    const f = await seedOrg(db);
+    const owner = userCaller(db, f.ownerId, f.orgId);
+    const { id } = await book(f, slotOn(f, 1, '14:00').start);
+
+    await owner.booking.markNoShow({ id });
+    await expect(owner.booking.reopen({ id })).resolves.toMatchObject({ status: 'confirmed' });
+    await owner.booking.markComplete({ id });
+    await expect(owner.booking.reopen({ id })).resolves.toMatchObject({ status: 'confirmed' });
+    // Confirmed already: nothing to reopen.
+    await expect(owner.booking.reopen({ id })).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+
+    await owner.booking.cancel({ id });
+    await expect(owner.booking.reopen({ id })).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+  });
+
   it('listToday uses the location timezone and returns it', async () => {
     const f = await seedOrg(db, { timezone: 'Pacific/Auckland' });
     const owner = userCaller(db, f.ownerId, f.orgId);

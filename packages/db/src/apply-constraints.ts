@@ -5,9 +5,10 @@
 
 import { neon } from '@neondatabase/serverless';
 import { CONSTRAINTS_SQL } from './constraints';
+import { env } from './env';
 
 async function main() {
-  const url = process.env.DATABASE_URL;
+  const url = env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
   const sql = neon(url);
   for (const statement of CONSTRAINTS_SQL) {

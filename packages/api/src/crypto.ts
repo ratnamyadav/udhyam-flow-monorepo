@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { env } from './env';
 
 // AES-256-GCM at-rest encryption for tenant secrets (Cashfree secret key
 // etc.). The key comes from ENCRYPTION_KEY; deployments that predate it fall
@@ -16,9 +17,9 @@ const derive = (secret: string) => createHash('sha256').update(secret).digest();
 
 function keys(): Buffer[] {
   const candidates = [
-    process.env.ENCRYPTION_KEY,
-    process.env.ENCRYPTION_KEY_PREVIOUS,
-    process.env.BETTER_AUTH_SECRET,
+    env.ENCRYPTION_KEY,
+    env.ENCRYPTION_KEY_PREVIOUS,
+    env.BETTER_AUTH_SECRET,
   ].filter((s): s is string => !!s);
   if (candidates.length === 0) {
     throw new Error('ENCRYPTION_KEY (or BETTER_AUTH_SECRET) must be set to encrypt tenant secrets');

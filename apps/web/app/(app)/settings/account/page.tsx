@@ -3,6 +3,7 @@ import { signOut, useSession } from '@udyamflow/auth/client';
 import { Button, Input, Label } from '@udyamflow/ui';
 import Link from 'next/link';
 import { useState } from 'react';
+import { SETTINGS_PAGE, SettingsHeader } from '@/components/settings/settings-header';
 import { trpc } from '@/lib/trpc/react';
 
 export default function AccountPage() {
@@ -15,11 +16,12 @@ export default function AccountPage() {
     },
   });
   return (
-    <div className="max-w-2xl mx-auto px-4 sm:px-8 py-8">
-      <h1 className="text-3xl font-medium">Your account</h1>
-      <p className="mt-3 text-sm text-ink-mute">Signed in as {session?.user.email}</p>
+    <div className={SETTINGS_PAGE}>
+      <SettingsHeader section="Account" title="Your account">
+        <p>Signed in as {session?.user.email}</p>
+      </SettingsHeader>
 
-      <section className="mt-10 border border-danger/40 rounded-xl p-5">
+      <section className="max-w-[640px] bg-surface border border-danger/40 rounded-xl p-5">
         <h2 className="text-lg font-medium">Delete account</h2>
         <div className="mt-2 text-sm text-ink-mute space-y-2">
           <p>This permanently deletes your login and removes you from every workspace.</p>

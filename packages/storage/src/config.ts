@@ -1,3 +1,4 @@
+import { env as storageEnv } from './env';
 // Object storage configuration. Works with any S3-compatible provider:
 // AWS S3, Cloudflare R2, MinIO, DigitalOcean Spaces, Backblaze B2, Wasabi,
 // Supabase Storage, etc.
@@ -28,7 +29,7 @@ type Env = Record<string, string | undefined>;
 
 const trimSlash = (s: string) => s.replace(/\/+$/, '');
 
-export function readStorageConfig(env: Env = process.env): StorageConfig | null {
+export function readStorageConfig(env: Env = storageEnv): StorageConfig | null {
   const bucket = env.STORAGE_BUCKET;
   if (bucket) {
     const accessKeyId = env.STORAGE_ACCESS_KEY_ID;

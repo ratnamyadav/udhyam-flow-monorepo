@@ -1,6 +1,7 @@
 import { type Db, schema } from '@udyamflow/db';
 import { isMsg91Configured, sendEmail, sendSMS, sendWhatsApp } from '@udyamflow/notifications';
 import { eq } from 'drizzle-orm';
+import { env } from './env';
 import { formatInTz } from './lib/time';
 import { escapeHtml } from './lib/validate';
 
@@ -140,7 +141,7 @@ export async function notifyCancelled(db: Db, bookingId: string): Promise<void> 
     if (b.customerPhone && row.enableSms) {
       // MSG91 sends the DLT template, not `body`. Without a dedicated
       // cancellation template we'd send the "confirmed" text — skip instead.
-      const templateId = process.env.MSG91_SMS_CANCEL_TEMPLATE_ID;
+      const templateId = env.MSG91_SMS_CANCEL_TEMPLATE_ID;
       if (isMsg91Configured() && !templateId) {
         console.warn('Skipping cancellation SMS: MSG91_SMS_CANCEL_TEMPLATE_ID is not set');
       } else {

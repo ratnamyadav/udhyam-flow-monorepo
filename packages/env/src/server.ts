@@ -1,15 +1,19 @@
-// Server-side env schema. Parsed at boot by every server entrypoint that
-// imports it (Next apps via next.config.ts, the seed script, the auth +
-// db packages). Missing required vars throw with a readable summary.
+// Server-only env schemas. Validated at boot by ./next (imported from the Next
+// apps' next.config.ts); serverEnvSchema covers server + client vars for
+// non-Next consumers and tests.
 
 import { z } from 'zod';
+import { clientEnvShape } from './client';
 
-const serverEnvObject = z.object({
+// Server-only vars (no NEXT_PUBLIC_ prefix). A plain shape so ./next
+// (`createEnv`) can reuse the schemas.
+export const serverEnvShape = {
   DATABASE_URL: z.url(),
+  // Local only: a Neon HTTP proxy in front of plain Postgres
+  // (packages/db/src/client.ts), e.g. http://db.localtest.me:4444/sql.
+  NEON_HTTP_ENDPOINT: z.url().optional(),
   BETTER_AUTH_SECRET: z.string().min(16, 'must be ≥16 chars (try `openssl rand -hex 32`)'),
   BETTER_AUTH_URL: z.url(),
-  NEXT_PUBLIC_APP_URL: z.url(),
-  NEXT_PUBLIC_AUTH_URL: z.url(),
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
   // App Store / Play review demo login (see packages/auth/src/review-login.ts).
@@ -21,10 +25,6 @@ const serverEnvObject = z.object({
   // Expo push service access token (owner-app booking alerts). Optional.
   EXPO_ACCESS_TOKEN: z.string().optional(),
   SENTRY_DSN: z.string().optional(),
-  // Public Sentry DSN (browser bundle) — kept identical to SENTRY_DSN in
-  // most setups but separated so secrets-management tooling can tell them
-  // apart.
-  NEXT_PUBLIC_SENTRY_DSN: z.string().optional(),
   SENTRY_AUTH_TOKEN: z.string().optional(),
   SENTRY_ORG: z.string().optional(),
   SENTRY_PROJECT: z.string().optional(),
@@ -115,7 +115,9 @@ const serverEnvObject = z.object({
   // comma-separated SHA-256 fingerprints of the Android app signing keys.
   APPLE_TEAM_ID: z.string().optional(),
   ANDROID_SHA256_CERT_FINGERPRINTS: z.string().optional(),
-});
+};
+
+const serverEnvObject = z.object({ ...serverEnvShape, ...clientEnvShape });
 
 export const serverEnvSchema = z.preprocess((value) => {
   if (!value || typeof value !== 'object') return value;
@@ -125,19 +127,3 @@ export const serverEnvSchema = z.preprocess((value) => {
 }, serverEnvObject);
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
-
-let _cached: ServerEnv | null = null;
-
-export function getServerEnv(): ServerEnv {
-  if (_cached) return _cached;
-  const parsed = serverEnvSchema.safeParse(process.env);
-  if (!parsed.success) {
-    const flat = parsed.error.flatten().fieldErrors;
-    const lines = Object.entries(flat).map(([k, v]) => `  • ${k}: ${(v ?? []).join(', ')}`);
-    throw new Error(
-      `Invalid or missing server env vars:\n${lines.join('\n')}\n\nSee .env.example for the full list.`,
-    );
-  }
-  _cached = parsed.data;
-  return _cached;
-}

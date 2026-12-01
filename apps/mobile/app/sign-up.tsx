@@ -16,12 +16,12 @@ export default function SignUpScreen() {
           Free for 6 months. No card required.
         </Text>
 
-        {/* A brand-new account has no organization yet; that screen hands off
-            to web onboarding (and forwards to the app once a membership exists). */}
+        {/* A brand-new account has no workspace yet: set it up right here.
+            Setup forwards to the app if the email already belongs to one. */}
         <EmailCodeForm
           askName
-          submitLabel="Create account →"
-          onSignedIn={() => router.replace('/no-organization')}
+          submitLabel="Create account"
+          onSignedIn={() => router.replace('/setup')}
         />
 
         <Text className="text-xs text-ink-mute text-center mt-3">

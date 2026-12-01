@@ -9,10 +9,11 @@
 import { type Db, schema } from '@udyamflow/db';
 import { sendEmail } from '@udyamflow/notifications';
 import { sql } from 'drizzle-orm';
+import { env } from '../env';
 import { financialYear, formatInr, formatInvoiceNumber } from '../gst/tax';
 import type { InvoiceDraft, IssuedInvoice } from './types';
 
-const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
+const APP_URL = env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
 
 export function invoicePageUrl(invoiceId: string): string {
   return `${APP_URL}/invoice/${invoiceId}`;

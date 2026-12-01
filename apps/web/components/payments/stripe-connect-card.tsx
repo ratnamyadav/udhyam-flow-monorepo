@@ -64,9 +64,8 @@ function StripeConnectInner({ platformReady }: { platformReady: boolean }) {
     >
       {!platformReady && (
         <div className="mt-3 text-[12px] text-ink-mute">
-          Server isn't configured for Stripe. Set{' '}
-          <span className="font-mono">STRIPE_SECRET_KEY</span> and{' '}
-          <span className="font-mono">STRIPE_WEBHOOK_SECRET</span> first.
+          Card payments through Stripe aren't available on this workspace yet. Contact support to
+          turn them on.
         </div>
       )}
       {platformReady && (

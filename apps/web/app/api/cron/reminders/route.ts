@@ -1,5 +1,6 @@
 import { bearerToken, runReminders, secretsMatch } from '@udyamflow/api/whatsapp';
 import { db } from '@udyamflow/db';
+import { env } from '@udyamflow/env/next';
 import type { NextRequest } from 'next/server';
 
 // Hourly reminder cron, triggered by .github/workflows/reminders.yml (any
@@ -8,7 +9,7 @@ import type { NextRequest } from 'next/server';
 // Reschedule buttons) or SMS for confirmed bookings starting in ~24h.
 
 export async function GET(req: NextRequest) {
-  const secret = process.env.CRON_SECRET;
+  const secret = env.CRON_SECRET;
   if (!secret) {
     return new Response('CRON_SECRET not configured', { status: 503 });
   }
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
   }
 
   const result = await runReminders(db, {
-    appUrl: process.env.NEXT_PUBLIC_APP_URL ?? req.nextUrl.origin,
+    appUrl: env.NEXT_PUBLIC_APP_URL ?? req.nextUrl.origin,
   });
   return Response.json({ ok: true, ...result });
 }

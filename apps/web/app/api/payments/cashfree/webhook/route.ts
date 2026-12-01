@@ -7,6 +7,7 @@ import {
 } from '@udyamflow/api';
 import { autoInvoiceIfEnabled } from '@udyamflow/api/invoicing';
 import { db, schema } from '@udyamflow/db';
+import { env } from '@udyamflow/env/next';
 import { and, eq, or } from 'drizzle-orm';
 import { after, type NextRequest } from 'next/server';
 
@@ -59,7 +60,7 @@ export async function POST(req: NextRequest) {
   }
   if (!isFresh(timestamp)) return new Response('Stale webhook', { status: 400 });
 
-  const secret = process.env.CASHFREE_CLIENT_SECRET;
+  const secret = env.CASHFREE_CLIENT_SECRET;
   if (!secret) return new Response('Cashfree not configured', { status: 503 });
 
   const rawBody = await req.text();

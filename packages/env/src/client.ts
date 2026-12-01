@@ -1,25 +1,14 @@
-// Client-side env. Browser-visible vars only (NEXT_PUBLIC_* / EXPO_PUBLIC_*).
-// Validated at module load; throws if a required var is missing so we crash
-// loudly in dev instead of silently falling back to undefined later.
+// Browser-visible (NEXT_PUBLIC_*) env schemas. Validated by ./next, which
+// the Next apps import as `env`.
 
 import { z } from 'zod';
 
-export const clientEnvSchema = z.object({
+// A plain shape so ./next (`createEnv`) and ./server can reuse the schemas.
+export const clientEnvShape = {
   NEXT_PUBLIC_APP_URL: z.url(),
   NEXT_PUBLIC_AUTH_URL: z.url(),
-});
-
-export type ClientEnv = z.infer<typeof clientEnvSchema>;
-
-export function getClientEnv(): ClientEnv {
-  const parsed = clientEnvSchema.safeParse({
-    NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
-    NEXT_PUBLIC_AUTH_URL: process.env.NEXT_PUBLIC_AUTH_URL,
-  });
-  if (!parsed.success) {
-    const flat = parsed.error.flatten().fieldErrors;
-    const lines = Object.entries(flat).map(([k, v]) => `  • ${k}: ${(v ?? []).join(', ')}`);
-    throw new Error(`Invalid or missing client env vars:\n${lines.join('\n')}`);
-  }
-  return parsed.data;
-}
+  // Public Sentry DSN (browser bundle) — kept identical to SENTRY_DSN in
+  // most setups but separated so secrets-management tooling can tell them
+  // apart.
+  NEXT_PUBLIC_SENTRY_DSN: z.string().optional(),
+};

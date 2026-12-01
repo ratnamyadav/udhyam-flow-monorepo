@@ -4,6 +4,7 @@ import { authClient } from '@udyamflow/auth/client';
 import { Button, Input, Label } from '@udyamflow/ui';
 import { useState, useTransition } from 'react';
 import { MemberNote, useActiveRole } from '@/components/app-shell/use-role';
+import { ROW_ACTION_DANGER } from '@/lib/row-action';
 import { trpc } from '@/lib/trpc/react';
 
 type Role = 'member' | 'admin' | 'owner';
@@ -78,7 +79,10 @@ export default function TeamSettingsPage() {
     );
   }
 
-  function cancelInvite(invitationId: string) {
+  function cancelInvite(invitationId: string, email: string) {
+    // The link in their inbox stops working, and re-inviting sends a new email.
+    if (!confirm(`Revoke the invitation for ${email}? The link we emailed them will stop working.`))
+      return;
     run(
       () => authClient.organization.cancelInvitation({ invitationId }),
       'Could not cancel invitation',
@@ -159,14 +163,14 @@ export default function TeamSettingsPage() {
                 return (
                   <div
                     key={m.id}
-                    className="px-5 py-3.5 border-t border-border first:border-t-0 flex items-center justify-between gap-3"
+                    className="px-5 py-3.5 border-t border-border first:border-t-0 flex flex-wrap items-center justify-between gap-3"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[14px] font-medium text-ink">
                         {label}
                         {isSelf && <span className="text-ink-soft font-normal"> (you)</span>}
                       </div>
-                      <div className="text-[12px] text-ink-mute">{m.email}</div>
+                      <div className="text-[12px] text-ink-mute break-all">{m.email}</div>
                     </div>
                     <div className="flex items-center gap-3">
                       {canManage ? (
@@ -188,7 +192,7 @@ export default function TeamSettingsPage() {
                       {canManage && (
                         <button
                           type="button"
-                          className="text-[12px] text-ink-mute hover:text-danger"
+                          className={`text-[12px] ${ROW_ACTION_DANGER}`}
                           onClick={() => removeMember(m.id, label)}
                           disabled={isPending}
                         >
@@ -232,11 +236,11 @@ export default function TeamSettingsPage() {
                   {isAdmin && (
                     <button
                       type="button"
-                      className="text-[12px] text-ink-mute hover:text-danger"
-                      onClick={() => cancelInvite(p.id)}
+                      className={`text-[12px] ${ROW_ACTION_DANGER}`}
+                      onClick={() => cancelInvite(p.id, p.email)}
                       disabled={isPending}
                     >
-                      Revoke
+                      Revoke invite
                     </button>
                   )}
                 </div>

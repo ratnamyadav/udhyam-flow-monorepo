@@ -1,4 +1,5 @@
 import { db, schema } from '@udyamflow/db';
+import { env } from '@udyamflow/env/next';
 import { and, eq } from 'drizzle-orm';
 import { notFound, redirect } from 'next/navigation';
 import { CashfreeMandateCheckout } from '@/components/memberships/cashfree-mandate-checkout';
@@ -62,7 +63,7 @@ export default async function AuthorizeMembershipPage({
     <PublicShell theme={theme} orgSlug={orgSlug}>
       <CashfreeMandateCheckout
         sessionId={row.sessionId}
-        mode={process.env.CASHFREE_ENV === 'production' ? 'production' : 'sandbox'}
+        mode={env.CASHFREE_ENV === 'production' ? 'production' : 'sandbox'}
         theme={theme}
       />
     </PublicShell>

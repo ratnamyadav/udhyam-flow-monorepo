@@ -11,6 +11,7 @@ import {
   syncStripeBilling,
   trialEnd,
 } from '../billing/service';
+import { env } from '../env';
 import { normalizeIndianMobile } from '../gst/india';
 import { cashfreeSubscriptionsFromEnv } from '../memberships/cashfree-subscriptions';
 import { getStripe } from '../stripe';
@@ -106,10 +107,7 @@ export const billingRouter = router({
         throw new TRPCError({ code: 'NOT_FOUND' });
       return {
         sessionId: row.checkoutId,
-        mode:
-          process.env.CASHFREE_ENV === 'production'
-            ? ('production' as const)
-            : ('sandbox' as const),
+        mode: env.CASHFREE_ENV === 'production' ? ('production' as const) : ('sandbox' as const),
       };
     }),
   refresh: tenantAdminProcedure

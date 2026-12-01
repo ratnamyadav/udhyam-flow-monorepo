@@ -9,6 +9,7 @@
 // Access tokens last 1h; the refresh token is long-lived and NOT rotated
 // on refresh (unlike FreshBooks). Every Books call needs `organization_id`.
 
+import { env } from '../env';
 import { isoDate } from './money';
 import type { InvoiceDraft, InvoicePayment, IssuedInvoice } from './types';
 
@@ -35,16 +36,16 @@ export class ZohoError extends Error {
 }
 
 export function zohoConfig() {
-  const clientId = process.env.ZOHO_CLIENT_ID;
-  const clientSecret = process.env.ZOHO_CLIENT_SECRET;
+  const clientId = env.ZOHO_CLIENT_ID;
+  const clientSecret = env.ZOHO_CLIENT_SECRET;
   if (!clientId || !clientSecret) return null;
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
+  const appUrl = env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
   return {
     clientId,
     clientSecret,
     // Where consent starts. Defaults to the India DC; with multi-DC enabled
     // on the Zoho client, users on other DCs are redirected correctly.
-    accountsUrl: process.env.ZOHO_ACCOUNTS_URL ?? 'https://accounts.zoho.in',
+    accountsUrl: env.ZOHO_ACCOUNTS_URL ?? 'https://accounts.zoho.in',
     redirectUri: `${appUrl}/api/integrations/zoho/callback`,
   };
 }

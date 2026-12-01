@@ -13,6 +13,7 @@ import {
   syncStripeInvoiceStatus,
 } from '@udyamflow/api/invoicing';
 import { db, schema } from '@udyamflow/db';
+import { env } from '@udyamflow/env/next';
 import { and, eq } from 'drizzle-orm';
 import { after, type NextRequest } from 'next/server';
 
@@ -37,7 +38,7 @@ type CheckoutSession = Extract<
 >['data']['object'];
 
 function verify(stripe: StripeClient, rawBody: string, signature: string): StripeEvent | null {
-  const secrets = [process.env.STRIPE_WEBHOOK_SECRET, process.env.STRIPE_CONNECT_WEBHOOK_SECRET];
+  const secrets = [env.STRIPE_WEBHOOK_SECRET, env.STRIPE_CONNECT_WEBHOOK_SECRET];
   for (const secret of secrets) {
     if (!secret) continue;
     try {
@@ -122,10 +123,7 @@ async function syncChargeRefunds(stripe: StripeClient, chargeId: string, account
 
 export async function POST(req: NextRequest) {
   const stripe = getStripe();
-  if (
-    !stripe ||
-    (!process.env.STRIPE_WEBHOOK_SECRET && !process.env.STRIPE_CONNECT_WEBHOOK_SECRET)
-  ) {
+  if (!stripe || (!env.STRIPE_WEBHOOK_SECRET && !env.STRIPE_CONNECT_WEBHOOK_SECRET)) {
     return new Response('Stripe not configured', { status: 503 });
   }
 
