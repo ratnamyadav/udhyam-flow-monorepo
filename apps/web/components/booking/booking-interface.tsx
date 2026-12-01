@@ -692,8 +692,8 @@ export function BookingInterface({
           <div className="border-t border-border my-5 md:my-7" />
           <div className="text-[12px] text-ink-mute leading-relaxed">
             {profession.slotLabel}s last{' '}
-            <strong>{service?.durationMin ?? profession.slotDuration} minutes</strong>. To change or
-            cancel a booking, contact the business directly.
+            <strong>{service?.durationMin ?? profession.slotDuration} minutes</strong>. Your
+            confirmation email has a link to change the time or cancel.
           </div>
         </aside>
         <main className={`min-w-0 px-4 py-6 sm:p-6 md:p-8 ${dense ? '' : 'lg:p-12'}`}>

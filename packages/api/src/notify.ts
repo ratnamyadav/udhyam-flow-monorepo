@@ -1,6 +1,7 @@
 import { type Db, schema } from '@udyamflow/db';
 import { isMsg91Configured, sendEmail, sendSMS, sendWhatsApp } from '@udyamflow/notifications';
 import { eq } from 'drizzle-orm';
+import { bookingManagementUrl } from './booking-management';
 import { env } from './env';
 import { formatInTz } from './lib/time';
 import { escapeHtml } from './lib/validate';
@@ -67,6 +68,9 @@ export async function notifyConfirmed(
     // Online sessions: the join link is the one thing the customer needs on
     // the day, so it goes into every channel.
     const link = b.meetingUrl;
+    // Lets the customer change the time or cancel; email only, because the
+    // SMS / WhatsApp texts are fixed, pre-approved templates.
+    const manageUrl = bookingManagementUrl(b.id, b.slotStart);
 
     if (b.customerEmail) {
       await sendEmail({
@@ -86,6 +90,11 @@ export async function notifyConfirmed(
           ${
             link
               ? `<p style="color:#5e5b54;line-height:1.6;">Join here: <a href="${escapeHtml(link)}">${escapeHtml(link)}</a></p>`
+              : ''
+          }
+          ${
+            manageUrl
+              ? `<p style="color:#5e5b54;line-height:1.6;">Need another time? <a href="${escapeHtml(manageUrl)}">Manage this booking</a> to change the time or cancel before it starts.</p>`
               : ''
           }
           <p style="color:#9a978f;font-size:12px;">Reference: ${ref}</p>`,

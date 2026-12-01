@@ -17,7 +17,8 @@ export function isExpoPushToken(token: string): boolean {
 export type StaffEvent =
   | 'booked' // new confirmed booking (free / pay-at-venue, or payment just landed)
   | 'customer_cancelled' // customer tapped Cancel on the WhatsApp reminder
-  | 'reschedule_requested'; // customer asked for another time on WhatsApp
+  | 'reschedule_requested' // customer asked for another time on WhatsApp
+  | 'customer_rescheduled'; // customer moved it themselves (manage-booking link)
 
 type PushMessage = {
   to: string;
@@ -66,10 +67,12 @@ export async function notifyStaff(db: Db, bookingId: string, event: StaffEvent):
         ? { title: `New booking · ${b.customerName}`, body: `${when} — ${what}` }
         : event === 'customer_cancelled'
           ? { title: `Cancelled · ${b.customerName}`, body: `${when} — ${what} is free again.` }
-          : {
-              title: `Reschedule request · ${b.customerName}`,
-              body: `Wants to move ${when} (${what}). Open to pick a new time.`,
-            };
+          : event === 'customer_rescheduled'
+            ? { title: `Moved · ${b.customerName}`, body: `Now ${when} — ${what}.` }
+            : {
+                title: `Reschedule request · ${b.customerName}`,
+                body: `Wants to move ${when} (${what}). Open to pick a new time.`,
+              };
 
     const messages: PushMessage[] = tokens.map((t) => ({
       to: t.token,

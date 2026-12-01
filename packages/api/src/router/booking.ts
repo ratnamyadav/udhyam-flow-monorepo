@@ -27,6 +27,7 @@ import {
 } from 'drizzle-orm';
 import { z } from 'zod';
 import { locationBillingAccess } from '../billing/service';
+import { verifyBookingManagementToken } from '../booking-management';
 import { syncInvoicePayment } from '../invoicing/issue';
 import { generateSlots, type Interval, overlaps, type Slot } from '../lib/slots';
 import {
@@ -293,6 +294,112 @@ async function candidateSlots(
   });
 }
 
+// Moves a confirmed booking to a new (already checked) slot. A new time
+// gets a new reminder and a new customer confirmation. Shared by staff
+// rescheduling and the customer's manage-booking link.
+async function moveConfirmedBooking(
+  db: Db,
+  bookingId: string,
+  resourceId: string,
+  slotStart: Date,
+  slotEnd: Date,
+) {
+  let updated: { id: string }[];
+  try {
+    updated = await db
+      .update(schema.booking)
+      .set({ slotStart, slotEnd, resourceId, reminderSentAt: null, customerConfirmedAt: null })
+      .where(and(eq(schema.booking.id, bookingId), eq(schema.booking.status, 'confirmed')))
+      .returning({ id: schema.booking.id });
+  } catch (err) {
+    if (isConflictError(err)) throw slotTakenError();
+    throw err;
+  }
+  if (updated.length === 0) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'This booking was just updated by someone else — refresh and try again.',
+    });
+  }
+}
+
+// ─── Customer self-service (manage-booking link) ────────────────────────────
+// Ported from feat/agent-mcp. The signed token from the confirmation email is
+// the only credential; see booking-management.ts.
+
+const managementInput = z.object({
+  bookingId: z.string().min(1).max(100),
+  token: z.string().max(100),
+});
+
+// Paid (or mid-payment) bookings can't be cancelled online: money has to go
+// back, and only the business can issue a refund.
+const PAID_STATUSES = new Set(['paid', 'partially_refunded', 'pending']);
+
+async function loadManagedBooking(
+  ctx: { db: Db; headers: Headers },
+  input: z.infer<typeof managementInput>,
+) {
+  await enforceRateLimit({
+    key: `manage:${ipKeyFromHeaders(ctx.headers)}`,
+    limit: 20,
+    windowSec: 60,
+  });
+  if (!verifyBookingManagementToken(input.bookingId, input.token)) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'This link is invalid or has expired. Contact the business to change your booking.',
+    });
+  }
+  await expireStaleHolds(ctx.db);
+  const [booking] = await ctx.db
+    .select()
+    .from(schema.booking)
+    .where(eq(schema.booking.id, input.bookingId));
+  if (!booking) throw new TRPCError({ code: 'NOT_FOUND', message: 'Booking not found.' });
+  return booking;
+}
+
+type ManagedBooking = Awaited<ReturnType<typeof loadManagedBooking>>;
+
+// What the customer may do online, and why not when they can't.
+function manageability(booking: ManagedBooking, now = Date.now()) {
+  const upcoming = booking.slotStart.getTime() > now;
+  const active = booking.status === 'confirmed' || booking.status === 'pending_payment';
+  const paid = PAID_STATUSES.has(booking.paymentStatus);
+  const canReschedule = upcoming && booking.status === 'confirmed';
+  const canCancel = upcoming && active && !paid;
+  const cannotChangeReason =
+    !active || !upcoming
+      ? 'This booking can no longer be changed online. Contact the business for help.'
+      : paid && !canCancel
+        ? 'This booking is paid, so cancelling needs the business: contact them to cancel and arrange your refund.'
+        : null;
+  return { canReschedule, canCancel, cannotChangeReason };
+}
+
+// The booking's own resource/service, resolved the way the public booking
+// page does; an archived service shouldn't make the booking immovable.
+async function bookableForManaged(db: Db, booking: ManagedBooking): Promise<Bookable> {
+  const [org] = await db
+    .select({ slug: schema.organization.slug })
+    .from(schema.organization)
+    .where(eq(schema.organization.id, booking.organizationId));
+  if (!org) throw new TRPCError({ code: 'NOT_FOUND', message: 'Business not found.' });
+  const base = {
+    orgSlug: org.slug,
+    resourceId: booking.resourceId,
+    locationId: booking.locationId,
+  };
+  let resolved = await resolveBookable(db, { ...base, serviceId: booking.serviceId ?? undefined });
+  if (!resolved.ok && booking.serviceId) resolved = await resolveBookable(db, base);
+  if (!resolved.ok) throw new TRPCError({ code: resolved.code, message: resolved.message });
+  return {
+    ...resolved.value,
+    slotMin: Math.round((booking.slotEnd.getTime() - booking.slotStart.getTime()) / 60_000),
+  };
+}
+
 const bookingStatus = z.enum(BOOKING_STATUSES);
 
 export const bookingRouter = router({
@@ -511,6 +618,109 @@ export const bookingRouter = router({
   // Customer-facing status (confirmation pages, mobile polling). The booking
   // id is an unguessable UUID; nothing sensitive beyond what the customer
   // entered is returned.
+  // Token-checked booking summary for the manage-booking page.
+  manageStatus: publicProcedure.input(managementInput).query(async ({ ctx, input }) => {
+    const booking = await loadManagedBooking(ctx, input);
+    const [row] = await ctx.db
+      .select({
+        resourceName: schema.resource.name,
+        serviceName: schema.service.name,
+        orgName: schema.organization.name,
+        timezone: schema.location.timezone,
+      })
+      .from(schema.booking)
+      .innerJoin(schema.resource, eq(schema.resource.id, schema.booking.resourceId))
+      .innerJoin(schema.location, eq(schema.location.id, schema.booking.locationId))
+      .innerJoin(schema.organization, eq(schema.organization.id, schema.booking.organizationId))
+      .leftJoin(schema.service, eq(schema.service.id, schema.booking.serviceId))
+      .where(eq(schema.booking.id, booking.id));
+    if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Booking not found.' });
+    return {
+      referenceCode: referenceCodeFor(booking.id),
+      status: booking.status,
+      slotStart: booking.slotStart,
+      slotEnd: booking.slotEnd,
+      resourceName: row.resourceName,
+      serviceName: booking.serviceSnapshot?.name ?? row.serviceName ?? null,
+      orgName: row.orgName,
+      timezone: row.timezone,
+      ...manageability(booking),
+    };
+  }),
+
+  managementSlots: publicProcedure
+    .input(managementInput.extend({ date: dateStr }))
+    .query(async ({ ctx, input }) => {
+      const booking = await loadManagedBooking(ctx, input);
+      if (!manageability(booking).canReschedule) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'This booking can no longer be moved online. Contact the business.',
+        });
+      }
+      const b = await bookableForManaged(ctx.db, booking);
+      const now = new Date();
+      if (!isWithinHorizon(input.date, b.timezone, now)) return { slots: [], timezone: b.timezone };
+      const taken = await takenIntervals(
+        ctx.db,
+        b,
+        dayWindowUtc(input.date, b.timezone),
+        booking.id,
+      );
+      return {
+        slots: await candidateSlots(ctx.db, b, input.date, now, taken),
+        timezone: b.timezone,
+      };
+    }),
+
+  cancelPublic: publicProcedure
+    .input(managementInput.extend({ reason: z.string().trim().max(500).optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const booking = await loadManagedBooking(ctx, input);
+      const can = manageability(booking);
+      if (!can.canCancel) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: can.cannotChangeReason ?? 'This booking can’t be cancelled online.',
+        });
+      }
+      await transition(ctx.db, booking, 'cancelled', {
+        cancelReason: input.reason || 'Cancelled by the customer',
+      });
+      await releaseMembershipCredit(ctx.db, booking.id);
+      await notifyCancelled(ctx.db, booking.id);
+      await notifyStaff(ctx.db, booking.id, 'customer_cancelled');
+      return { ok: true as const, status: 'cancelled' as const };
+    }),
+
+  reschedulePublic: publicProcedure
+    .input(managementInput.extend({ slotStart: z.iso.datetime() }))
+    .mutation(async ({ ctx, input }) => {
+      const booking = await loadManagedBooking(ctx, input);
+      if (!manageability(booking).canReschedule) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'This booking can no longer be moved online. Contact the business.',
+        });
+      }
+      const b = await bookableForManaged(ctx.db, booking);
+      const now = new Date();
+      const start = new Date(input.slotStart);
+      const date = formatInTz(start, b.timezone, 'yyyy-MM-dd');
+      const taken = await takenIntervals(ctx.db, b, dayWindowUtc(date, b.timezone), booking.id);
+      const slots = isWithinHorizon(date, b.timezone, now)
+        ? await candidateSlots(ctx.db, b, date, now, taken)
+        : [];
+      const slot = slots.find((s) => s.start === start.toISOString());
+      if (!slot) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'That time isn’t free. Pick another.' });
+      }
+      await moveConfirmedBooking(ctx.db, booking.id, booking.resourceId, start, new Date(slot.end));
+      await notifyConfirmed(ctx.db, booking.id, { rescheduled: true });
+      await notifyStaff(ctx.db, booking.id, 'customer_rescheduled');
+      return { ok: true as const };
+    }),
+
   publicStatus: publicProcedure
     .input(z.object({ bookingId: z.string() }))
     .query(async ({ ctx, input }) => {
@@ -845,30 +1055,7 @@ export const bookingRouter = router({
       const slotStart = new Date(input.slotStart);
       const slot = await requireFreeSlot(ctx.db, b, slotStart, booking.id);
 
-      let updated: { id: string }[];
-      try {
-        updated = await ctx.db
-          .update(schema.booking)
-          .set({
-            slotStart,
-            slotEnd: new Date(slot.end),
-            resourceId: b.resourceId,
-            // A new time deserves a new reminder and a new confirmation.
-            reminderSentAt: null,
-            customerConfirmedAt: null,
-          })
-          .where(and(eq(schema.booking.id, booking.id), eq(schema.booking.status, 'confirmed')))
-          .returning({ id: schema.booking.id });
-      } catch (err) {
-        if (isConflictError(err)) throw slotTakenError();
-        throw err;
-      }
-      if (updated.length === 0) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: 'This booking was just updated by someone else — refresh and try again.',
-        });
-      }
+      await moveConfirmedBooking(ctx.db, booking.id, b.resourceId, slotStart, new Date(slot.end));
       if (input.notifyCustomer) await notifyConfirmed(ctx.db, booking.id, { rescheduled: true });
       return { ok: true as const, slotStart, slotEnd: new Date(slot.end) };
     }),

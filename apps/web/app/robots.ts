@@ -9,7 +9,15 @@ export default function robots(): MetadataRoute.Robots {
       {
         userAgent: '*',
         allow: ['/', '/pricing', '/sign-in', '/sign-up', '/legal/'],
-        disallow: ['/dashboard', '/settings', '/bookings', '/customers', '/api', '/book/'],
+        disallow: [
+          '/dashboard',
+          '/settings',
+          '/bookings',
+          '/customers',
+          '/api',
+          '/book/',
+          '/manage-booking',
+        ],
       },
     ],
     sitemap: `${BASE}/sitemap.xml`,
