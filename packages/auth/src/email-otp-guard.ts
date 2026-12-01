@@ -22,6 +22,20 @@ const unavailable = () =>
     message: 'Unable to continue. Try again later or request a new code.',
   });
 
+// Same rule as ipKeyFromHeaders in packages/api/src/rate-limit.ts (which
+// can't be imported here: api depends on auth). TRUSTED_IP_HEADER if set;
+// otherwise x-real-ip, then the LAST x-forwarded-for hop (appended by the
+// nearest proxy; the first hop is whatever the client claimed). The feat/
+// agent-mcp version ignored both without TRUSTED_IP_HEADER, which put every
+// sign-in on the platform into one 20-per-15-minutes budget.
+function clientIp(headers: Headers): string | undefined {
+  const trusted = env.TRUSTED_IP_HEADER?.toLowerCase();
+  if (trusted) return headers.get(trusted)?.split(',').pop()?.trim() || undefined;
+  const realIp = headers.get('x-real-ip')?.trim();
+  if (realIp) return realIp;
+  return headers.get('x-forwarded-for')?.split(',').pop()?.trim() || undefined;
+}
+
 export const normalizeAuthEmail = (email: string) => email.trim().toLowerCase();
 
 export function emailOTPGuard(database: Db) {
@@ -46,10 +60,7 @@ export function emailOTPGuard(database: Db) {
     }
 
     const action = sending ? 'send' : 'verify';
-    // Only trust the header the edge is configured to set; without one, all
-    // callers share a single budget (fails closed instead of trusting XFF).
-    const header = env.TRUSTED_IP_HEADER;
-    const ip = header ? ctx.headers?.get(header)?.trim() : undefined;
+    const ip = ctx.headers ? clientIp(ctx.headers) : undefined;
     const bucket = ip && ip.length <= 128 ? ip : 'unattributed';
     if (
       !(await takeAuthRateLimit(database, `otp:${action}:ip:${bucket}`, sending ? 20 : 60, 900))

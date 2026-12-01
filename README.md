@@ -78,7 +78,7 @@ Locations, resources and services are **archived, never deleted** (`archived_at`
 |---|---|---|
 | `apps/web` | 3000 | Marketing landing, pricing, sign-in/up, 5-step onboarding wizard, owner dashboard, theme customizer with live preview, three booking layouts (sidebar/stacked/inline), multi-tenant location switcher |
 | `apps/admin` | 3001 | Internal staff panel gated by `user.role === 'admin'` — platform overview, organizations, users, and GST registration limits (`/gst`: platform default, per-store overrides, FY turnover and stores that must register). Shares the BetterAuth session DB with the main app |
-| `apps/mobile` | Metro 8081 | Expo app — sign-in/up; owner Dashboard (Now / Next, today's bookings, money collected and due, share booking link); walk-in / phone bookings, rescheduling, desk payments (cash / UPI / card), one-tap call / WhatsApp; bookings with Upcoming / Past / Payment due / Cancelled tabs and search; push alerts for new bookings, WhatsApp cancellations and reschedule requests; workspace switcher; and the public booking flow with checkout. Uses `expo-secure-store` for token persistence |
+| `apps/mobile` | Metro 8081 | Expo app — sign-in/up; in-app business setup on phone and tablet (business, booking link, template, colors, locations, first team member and service, with a live booking-page preview); owner Dashboard (Now / Next, today's bookings, money collected and due, share booking link); walk-in / phone bookings, rescheduling, time off and holidays, desk payments (cash / UPI / card), one-tap call / WhatsApp; bookings with Upcoming / Past / Payment due / Cancelled tabs and search; push alerts for new bookings, WhatsApp cancellations and reschedule requests; workspace switcher; and the public booking flow with checkout. Uses `expo-secure-store` for token persistence |
 
 ### Routes (apps/web)
 
@@ -97,7 +97,14 @@ Locations, resources and services are **archived, never deleted** (`archived_at`
 | `/settings/templates` | Switch profession template |
 | `/settings/payments` | Stripe Connect onboarding, Cashfree Easy Split payout account, webhook setup |
 | `/settings/invoicing` | Pick the invoice provider (built-in GST invoices, Zoho Books, FreshBooks or Stripe Invoicing), GST profile, auto-invoicing, CSV / Tally export |
-| `/settings/notifications` | SMS / WhatsApp confirmation toggles and the WhatsApp templates reminders need |
+| `/settings/notifications` | SMS / WhatsApp confirmation and reminder toggles |
+| `/settings/time-off` | Block time off for one person (any team member) or close a whole location (owners/admins) — whole days or part of a day; hidden from every booking path, existing bookings listed |
+| `/settings/assistants` | Connect AI assistants (MCP), see and disconnect them, and choose whether customers' assistants can book |
+| `/manage-booking?booking=…&token=…` | Customer self-service from the confirmation email: change the time or cancel (paid bookings must be cancelled by the business, for the refund) |
+| `/oauth/consent`, `/oauth/workspace` | OAuth consent and workspace picker when connecting an AI assistant |
+| `/api/mcp` | MCP endpoint for owners' AI assistants (OAuth bearer token, one workspace) |
+| `/api/mcp/book` | Public MCP endpoint for customers' assistants: find a business and book a free slot |
+| `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource` | OAuth discovery documents MCP clients fetch before signing in |
 | `/bookings` | Booking history — filter by status/resource/date, cancel/no-show/complete, refunds, invoices |
 | `/customers` | CRM — customer list, search, detail with booking history + notes |
 | `/support` | Support page (App Store / Play "Support URL"): contact, FAQ, account deletion |
@@ -331,13 +338,23 @@ Three demo tenants ship with the seed:
 - **Kavya's Math Studio** — violet `#7c3aed`, profession: teacher (uses Fraunces display font)
 - **Baseline Sports Club** — orange `#ea580c`, profession: sports
 
+### AI assistants (MCP)
+
+Owners connect Claude, ChatGPT, Cursor or Claude Code from **Settings → AI assistants**: paste the link (`https://<your-app>/api/mcp`), sign in with an email code, pick the workspace and approve (optionally read-only). No API keys.
+
+- **OAuth 2.1** via `@better-auth/oauth-provider` (kept at the same version as `better-auth`): dynamic client registration, PKCE, tokens are JWTs bound to the `/api/mcp` audience with the workspace id in `org`. Tables in `packages/db/src/schema/oauth.ts` were generated with `npx auth@<better-auth version> generate`; regenerate when upgrading.
+- **Every request** checks the token signature, audience, that the consent still exists (Disconnect = immediate) and that the user is still a member of the workspace.
+- **Owner tools** (`packages/api/src/mcp/owner.ts`) call the same tRPC procedures as the dashboard, so roles and the double-booking constraint apply. Write tools (book, move, cancel without refund, mark complete / no-show, block time, add notes) exist only with the `workspace:write` scope. The server tells assistants to treat customer-written text as data, not instructions.
+- **Customers' assistants** use `/api/mcp/book` (`packages/api/src/mcp/public.ts`) with the public booking page's procedures and rate limits. Businesses are listed unless they turn off "Let AI assistants find and book my business".
+
 ---
 
 ## Auth model
 
-BetterAuth is shared across web, admin, and mobile via a single instance in `packages/auth/src/server.ts` (Drizzle adapter + organization, email-OTP and Expo plugins).
+BetterAuth is shared across web, admin, and mobile via a single instance in `packages/auth/src/server.ts` (Drizzle adapter + organization, email-OTP, Expo, JWT and OAuth-provider plugins; `createAppAuth(db)` builds it so tests can run the real config).
 
 - **Sign-in**: passwordless. People enter their email, get a 6-digit code (valid 10 minutes, 3 tries, stored hashed) and sign in with it; a new email creates the account. Google sign-in is optional. Production needs `RESEND_API_KEY`; locally the code is printed in the web app's terminal
+- **Code limits**: per IP 20 sends / 60 checks and per email 3 sends / 15 checks per 15 minutes, one send per 30 s (`packages/auth/src/email-otp-guard.ts`, stored in the `verification` table so every instance shares them). Client IP is `TRUSTED_IP_HEADER` if set (recommended, e.g. `cf-connecting-ip` behind Cloudflare), else `x-real-ip`, else the last `x-forwarded-for` hop — the same rule as the API rate limits
 - **Store review login**: `REVIEW_LOGIN_EMAIL` + `REVIEW_LOGIN_CODE` give one demo account a fixed code (no email sent) for App Store / Play reviewers. Leave them unset otherwise
 
 - **Web / admin**: cookies + `better-auth/react` client
@@ -403,7 +420,7 @@ The flow on first sign-up:
 
 ## Not yet built
 
-- Customer self-service rescheduling/cancellation links and appointment reminders.
+- Manage-booking links in SMS / WhatsApp messages (email only today: the texts are pre-approved MSG91 templates, so the link needs new templates first).
 
 ---
 

@@ -1,6 +1,7 @@
 import { type Db, schema } from '@udyamflow/db';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { bookingManagementToken } from '../src/booking-management';
 import { contactMatchesMember, insertCoveredBooking } from '../src/memberships/credits';
 import { REMINDER_PAY_TEMPLATE, REMINDER_TEMPLATE } from '../src/whatsapp/reminders';
 import { runReminders } from '../src/whatsapp/run-reminders';
@@ -183,6 +184,21 @@ describe('membership booking', () => {
     // Phone also proves membership (normalized).
     await book(s, s.covered, { customerPhone: '+91 98765-43210' }, '11:00');
     expect(await sessionsUsed(s.cycleId)).toBe(2);
+  });
+
+  it('gives the session back when the customer cancels from their manage link', async () => {
+    vi.stubEnv('BETTER_AUTH_SECRET', 'membership-manage-link-test-secret-32-chars-min');
+    const s = await setup();
+    const res = await book(s, s.covered, { customerEmail: MEMBER.email });
+    expect(await sessionsUsed(s.cycleId)).toBe(1);
+
+    const [row] = await db.select().from(schema.booking).where(eq(schema.booking.id, res.id));
+    const token = bookingManagementToken(row!.id, row!.slotStart)!;
+    const status = await publicCaller(db).booking.manageStatus({ bookingId: res.id, token });
+    // Membership-covered isn't "paid", so it can be cancelled online.
+    expect(status.canCancel).toBe(true);
+    await publicCaller(db).booking.cancelPublic({ bookingId: res.id, token });
+    expect(await sessionsUsed(s.cycleId)).toBe(0);
   });
 
   it('rejects a booker whose email/phone does not match the member', async () => {
