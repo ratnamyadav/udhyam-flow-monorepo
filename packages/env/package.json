@@ -10,7 +10,8 @@
     "./server": "./src/server.ts",
     "./client": "./src/client.ts",
     "./next": "./src/next.ts",
-    "./package": "./src/package-env.ts"
+    "./package": "./src/package-env.ts",
+    "./privacy": "./src/privacy.ts"
   },
   "scripts": {
     "lint": "biome check src",

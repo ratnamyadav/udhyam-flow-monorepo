@@ -10,6 +10,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { APIError } from 'better-auth/api';
 import { emailOTP } from 'better-auth/plugins/email-otp';
 import { organization } from 'better-auth/plugins/organization';
+import { emailOTPGuard } from './email-otp-guard';
 import { env } from './env';
 import { OTP_EXPIRES_IN_SECONDS, OTP_LENGTH, signInCodeEmail } from './otp-email';
 import { reviewLoginCode } from './review-login';
@@ -67,6 +68,8 @@ export const auth = betterAuth({
     },
   },
   trustedOrigins,
+  // Persistent per-IP / per-email limits on sign-in codes (email-otp-guard.ts).
+  hooks: { before: emailOTPGuard(db) },
   databaseHooks: {
     user: {
       create: {

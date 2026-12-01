@@ -2,7 +2,7 @@ import 'server-only';
 import { appRouter, createTRPCContext } from '@udyamflow/api';
 import { auth } from '@udyamflow/auth';
 import { headers } from 'next/headers';
-import { redirect } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 
 // Server-side gate for every staff page. Redirects signed-out visitors and
 // returns `null` for signed-in non-staff so the layout can render a 403.
@@ -19,6 +19,9 @@ export async function getStaff() {
 
 export async function requireStaffCaller() {
   const { caller } = await getStaff();
-  if (!caller) redirect('/dashboard');
+  // Signed in but not staff. Redirecting to /dashboard looped (its page calls
+  // this guard); the layout already shows "Access denied" instead of the
+  // page, so just stop rendering the page.
+  if (!caller) notFound();
   return caller;
 }

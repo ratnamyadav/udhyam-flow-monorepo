@@ -11,6 +11,7 @@ export const env = createPackageEnv([
   'NEXT_PUBLIC_APP_URL',
   'NEXT_PUBLIC_AUTH_URL',
   'NODE_ENV',
+  'TRUSTED_IP_HEADER',
   'RESEND_API_KEY',
   'REVIEW_LOGIN_CODE',
   'REVIEW_LOGIN_EMAIL',
