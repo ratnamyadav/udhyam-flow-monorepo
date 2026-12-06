@@ -1,466 +1,536 @@
 'use client';
 
-import { Button, Input, Label } from '@udyamflow/ui';
-import { useState } from 'react';
-import { MemberNote, useActiveRole } from '@/components/app-shell/use-role';
+import type { inferRouterOutputs } from '@trpc/server';
+import type { AppRouter } from '@udyamflow/api';
+import { formatDuration, formatMoney } from '@udyamflow/tokens';
+import {
+  Badge,
+  Button,
+  Checkbox,
+  type Column,
+  DataList,
+  Dialog,
+  EmptyState,
+  Field,
+  FormError,
+  Input,
+  Page,
+  QueryError,
+  Select,
+  SkeletonList,
+  Textarea,
+  useConfirm,
+  useToast,
+} from '@udyamflow/ui';
+import { ClipboardList, Plus } from 'lucide-react';
+import { useId, useMemo, useRef, useState } from 'react';
+import { useWorkspace } from '@/components/app-shell/workspace-context';
 import {
   defaultServiceGst,
+  gstWords,
   type ServiceGst,
-  ServiceGstEditor,
   ServiceGstInputs,
+  sacError,
   useSuggestedGst,
 } from '@/components/services/service-gst';
-import { StaffToggle } from '@/components/services/staff-toggle';
-import { ROW_ACTION, ROW_ACTION_DANGER } from '@/lib/row-action';
+import { SettingsPageHeader } from '@/components/settings/settings-nav';
+import { errorMessage } from '@/lib/errors';
 import { trpc } from '@/lib/trpc/react';
+import { useDialogGuard } from '@/lib/use-unsaved-guard';
 
-const SELECT_CLASS =
-  'w-full text-[13px] bg-surface border border-border rounded-md px-2.5 py-1.5 text-ink';
-// INR checks out via Cashfree; everything else via Stripe.
+type Outputs = inferRouterOutputs<AppRouter>;
+type Service = Outputs['service']['list'][number];
+type TeamMember = Outputs['resource']['list'][number];
+
+// INR is paid through Cashfree; the others through Stripe.
 const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP'] as const;
 type Currency = (typeof CURRENCIES)[number];
-const CURRENCY_LABELS: Record<Currency, string> = {
-  INR: 'INR — ₹',
-  USD: 'USD — $',
-  EUR: 'EUR — €',
-  GBP: 'GBP — £',
+const CURRENCY_WORDS: Record<Currency, string> = {
+  INR: 'Indian rupee (₹)',
+  USD: 'US dollar ($)',
+  EUR: 'Euro (€)',
+  GBP: 'British pound (£)',
 };
-const asCurrency = (c: string): Currency =>
-  (CURRENCIES as readonly string[]).includes(c) ? (c as Currency) : 'INR';
+const asCurrency = (c: string | undefined): Currency =>
+  (CURRENCIES as readonly string[]).includes(c ?? '') ? (c as Currency) : 'INR';
 
-function priceFor(cents: number, currency: string) {
-  const value = cents / 100;
-  try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(value);
-  } catch {
-    return `${currency} ${value.toFixed(2)}`;
-  }
+function teamWords(s: Service, team: TeamMember[]): string {
+  if (s.resourceIds.length === 0) return 'Everyone';
+  const names = team.filter((t) => s.resourceIds.includes(t.id)).map((t) => t.name);
+  if (names.length === 0) return 'Everyone';
+  if (names.length <= 2) return names.join(' and ');
+  return `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
 }
 
 export default function ServicesSettingsPage() {
+  const { isAdmin } = useWorkspace();
   const utils = trpc.useUtils();
-  const { isAdmin } = useActiveRole();
+  const toast = useToast();
+  const confirm = useConfirm();
   const services = trpc.service.list.useQuery();
-  const resources = trpc.resource.list.useQuery();
-  const create = trpc.service.create.useMutation({
-    onSuccess: () => utils.service.list.invalidate(),
-  });
+  const team = trpc.resource.list.useQuery();
+  const locations = trpc.location.list.useQuery();
+  const [editing, setEditing] = useState<Service | 'new' | null>(null);
+
   const remove = trpc.service.remove.useMutation({
-    onSuccess: () => utils.service.list.invalidate(),
-  });
-  const setRes = trpc.service.setResources.useMutation({
-    onSuccess: () => utils.service.list.invalidate(),
-  });
-  // Online-session toggle (join link on bookings) — see OnlineToggle below.
-  const setOnline = trpc.service.update.useMutation({
-    onSuccess: () => utils.service.list.invalidate(),
+    onSuccess: async (_res, vars) => {
+      const name = services.data?.find((s) => s.id === vars.id)?.name ?? 'Service';
+      await utils.service.list.invalidate();
+      toast.success(`${name} removed`);
+    },
+    onError: (err) => toast.error(errorMessage(err, "Couldn't remove the service.")),
   });
 
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [duration, setDuration] = useState(30);
-  const [price, setPrice] = useState(0);
-  const [currency, setCurrency] = useState<Currency>('INR');
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [picked, setPicked] = useState<string[]>([]);
-  const suggestedGst = useSuggestedGst();
-  const [gst, setGst] = useState<ServiceGst | null>(null);
-  const gstValue = gst ?? defaultServiceGst(suggestedGst);
-  const [isOnline, setIsOnline] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function onCreate() {
-    setError(null);
-    if (name.trim().length < 2) {
-      setError('Name is required');
-      return;
-    }
-    if (!Number.isFinite(duration) || duration < 5 || duration > 480) {
-      setError('Duration must be between 5 and 480 minutes');
-      return;
-    }
-    if (!Number.isFinite(price) || price < 0) {
-      setError('Price must be zero or more');
-      return;
-    }
-    await create
-      .mutateAsync({
-        name: name.trim(),
-        description: description.trim() || undefined,
-        durationMin: duration,
-        priceCents: Math.round(price * 100),
-        currency,
-        resourceIds: picked,
-        sacCode: gstValue.sacCode.trim() || null,
-        gstRateBps: gstValue.gstRateBps,
-        gstExempt: gstValue.gstExempt,
-        isOnline,
-      })
-      .then(() => {
-        setName('');
-        setDescription('');
-        setDuration(30);
-        setPrice(0);
-        setPicked([]);
-        setGst(null);
-        setIsOnline(false);
-      })
-      .catch((e: Error) => setError(e.message));
+  async function onRemove(s: Service) {
+    const ok = await confirm({
+      title: `Remove ${s.name}?`,
+      body: "People can't book it any more. Bookings already made for it stay as they are.",
+      confirmLabel: 'Remove service',
+      cancelLabel: 'Keep it',
+      tone: 'danger',
+    });
+    if (ok) remove.mutate({ id: s.id });
   }
 
-  function toggleResource(id: string) {
-    setPicked((curr) => (curr.includes(id) ? curr.filter((x) => x !== id) : [...curr, id]));
-  }
+  const teamList = team.data ?? [];
+  const columns: Column<Service>[] = [
+    {
+      key: 'name',
+      header: 'Service',
+      width: '2fr',
+      cell: (s) => (
+        <span className="block min-w-0">
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-ink">{s.name}</span>
+            {s.isOnline ? <Badge>Online</Badge> : null}
+          </span>
+          {s.description ? (
+            <span className="block truncate text-sm text-ink-mute">{s.description}</span>
+          ) : null}
+        </span>
+      ),
+    },
+    {
+      key: 'team',
+      header: 'With',
+      width: '1.4fr',
+      mobileLabel: true,
+      cell: (s) => <span className="text-ink-mute">{teamWords(s, teamList)}</span>,
+    },
+    {
+      key: 'duration',
+      header: 'Length',
+      width: '0.8fr',
+      mobileLabel: true,
+      cell: (s) => <span className="tabular-nums">{formatDuration(s.durationMin)}</span>,
+    },
+    {
+      key: 'price',
+      header: 'Price',
+      width: '1.2fr',
+      mobileLabel: true,
+      cell: (s) => (
+        <span className="block">
+          <span className="block font-display tabular-nums text-ink">
+            {formatMoney(s.priceCents, s.currency, { free: 'Free' })}
+          </span>
+          {s.currency === 'INR' ? (
+            <span className="block text-xs text-ink-soft">{gstWords(s)}</span>
+          ) : null}
+        </span>
+      ),
+    },
+  ];
 
-  function reassign(serviceId: string, current: string[], id: string) {
-    const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
-    setRes.mutate({ serviceId, resourceIds: next });
-  }
+  const loadError = services.error ?? team.error;
+  const defaultCurrency = asCurrency(locations.data?.[0]?.currency);
 
   return (
-    <div className="px-4 sm:px-8 lg:px-12 py-8 sm:py-10 max-w-[1280px] mx-auto">
-      <div className="flex justify-between items-end mb-8">
-        <div>
-          <div className="text-[11px] text-ink-soft uppercase tracking-wider mb-2 font-mono">
-            Settings · Services
-          </div>
-          <h1 className="text-[32px] font-medium tracking-tight text-ink">Service catalog</h1>
-          {isAdmin && (
-            <p className="text-[14px] text-ink-mute mt-2 max-w-[560px]">
-              Tap a name under a service to offer it with that person. Changes save right away.
-            </p>
-          )}
-        </div>
-      </div>
-
-      {!isAdmin && <MemberNote what="change the service catalog" />}
-
-      <div
-        className={
-          isAdmin ? 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px] gap-6' : 'grid gap-6'
-        }
-      >
-        <div className="bg-surface border border-border rounded-xl h-fit">
-          {services.isLoading ? (
-            <div className="p-8 text-center text-[13px] text-ink-mute">Loading…</div>
-          ) : services.error ? (
-            <div className="p-8 text-center text-[13px] text-danger">{services.error.message}</div>
-          ) : services.data && services.data.length > 0 ? (
-            services.data.map((s) =>
-              editingId === s.id ? (
-                <EditServiceRow key={s.id} service={s} onDone={() => setEditingId(null)} />
-              ) : (
-                <div
-                  key={s.id}
-                  className="px-5 py-4 border-t border-border first:border-t-0 grid grid-cols-1 md:grid-cols-[1fr_140px_120px_140px] gap-4 items-start hover:bg-surface-mute"
-                >
-                  <div>
-                    <div className="text-[14px] font-medium text-ink">{s.name}</div>
-                    {s.description && (
-                      <div className="text-[12px] text-ink-mute">{s.description}</div>
-                    )}
-                    {s.currency === 'INR' && <ServiceGstEditor service={s} />}
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {(resources.data ?? []).map((r) => (
-                        <StaffToggle
-                          key={r.id}
-                          name={r.name}
-                          on={s.resourceIds.includes(r.id)}
-                          disabled={!isAdmin || setRes.isPending}
-                          onToggle={() => reassign(s.id, s.resourceIds, r.id)}
-                        />
-                      ))}
-                    </div>
-                    {s.resourceIds.length === 0 && (
-                      <div className="mt-1 text-[11px] text-ink-soft">
-                        Offered with everyone. Pick names to limit it to them.
-                      </div>
-                    )}
-                    <OnlineToggle
-                      checked={s.isOnline}
-                      disabled={!isAdmin || setOnline.isPending}
-                      onChange={(v) => setOnline.mutate({ id: s.id, isOnline: v })}
-                    />
-                  </div>
-                  <div className="text-[13px] font-mono text-ink-mute">{s.durationMin} min</div>
-                  <div className="text-[13px] font-mono text-ink">
-                    {priceFor(s.priceCents, s.currency)}
-                  </div>
-                  <div className="text-right flex gap-2 justify-end">
-                    {isAdmin && (
-                      <>
-                        <button
-                          type="button"
-                          className={`text-[12px] ${ROW_ACTION}`}
-                          onClick={() => setEditingId(s.id)}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          className={`text-[12px] ${ROW_ACTION_DANGER}`}
-                          disabled={remove.isPending}
-                          onClick={() => {
-                            if (confirm(`Remove ${s.name}?`)) remove.mutate({ id: s.id });
-                          }}
-                        >
-                          Remove
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ),
-            )
-          ) : (
-            <div className="p-12 text-center text-[13px] text-ink-mute">
-              No services yet — add one on the right.
-            </div>
-          )}
-          {(remove.error || setRes.error) && (
-            <div className="px-5 py-3 text-[12px] text-danger border-t border-border">
-              {remove.error?.message ?? setRes.error?.message}
-            </div>
-          )}
-        </div>
-
-        {isAdmin && (
-          <div className="bg-surface border border-border rounded-xl p-5 space-y-3 h-fit">
-            <div className="text-[11px] uppercase tracking-wider text-ink-soft font-mono">
+    <Page>
+      <SettingsPageHeader
+        href="/settings/services"
+        memberNote="add, edit or remove services"
+        actions={
+          isAdmin && services.data?.length ? (
+            <Button onClick={() => setEditing('new')}>
+              <Plus aria-hidden />
               Add service
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="sname">Name</Label>
+            </Button>
+          ) : undefined
+        }
+      />
+      {loadError ? (
+        <QueryError
+          message={errorMessage(loadError)}
+          retrying={services.isFetching || team.isFetching}
+          onRetry={() => {
+            void services.refetch();
+            void team.refetch();
+          }}
+        />
+      ) : !services.data || !team.data ? (
+        <SkeletonList rows={3} />
+      ) : (
+        <DataList
+          rows={services.data}
+          columns={columns}
+          rowKey={(s) => s.id}
+          rowLabel={(s) => `Edit ${s.name}`}
+          caption="Services"
+          onRowClick={isAdmin ? (s) => setEditing(s) : undefined}
+          actions={
+            isAdmin
+              ? (s) => (
+                  <span className="flex gap-1">
+                    <Button variant="ghost" size="sm" onClick={() => setEditing(s)}>
+                      Edit<span className="sr-only"> {s.name}</span>
+                    </Button>
+                    <Button
+                      variant="danger-ghost"
+                      size="sm"
+                      pending={remove.isPending && remove.variables?.id === s.id}
+                      onClick={() => onRemove(s)}
+                    >
+                      Remove<span className="sr-only"> {s.name}</span>
+                    </Button>
+                  </span>
+                )
+              : undefined
+          }
+          empty={
+            <EmptyState
+              icon={<ClipboardList />}
+              title="No services yet"
+              body="Add what people can book: a consultation, a haircut, an hour on court. Each has a length and a price."
+              action={
+                isAdmin ? (
+                  <Button onClick={() => setEditing('new')}>
+                    <Plus aria-hidden />
+                    Add your first service
+                  </Button>
+                ) : undefined
+              }
+            />
+          }
+        />
+      )}
+      {editing && team.data ? (
+        <ServiceDialog
+          service={editing === 'new' ? null : editing}
+          team={team.data}
+          locations={locations.data ?? []}
+          defaultCurrency={defaultCurrency}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+    </Page>
+  );
+}
+
+type Errors = Partial<Record<'name' | 'duration' | 'price' | 'sac', string>>;
+
+/** One dialog per service: details, who offers it, online, GST — one Save. */
+function ServiceDialog({
+  service,
+  team,
+  locations,
+  defaultCurrency,
+  onClose,
+}: {
+  service: Service | null;
+  team: TeamMember[];
+  locations: Outputs['location']['list'];
+  defaultCurrency: Currency;
+  onClose: () => void;
+}) {
+  const formId = useId();
+  const utils = trpc.useUtils();
+  const toast = useToast();
+  const suggested = useSuggestedGst();
+
+  const initial = useMemo(
+    () => ({
+      name: service?.name ?? '',
+      description: service?.description ?? '',
+      duration: String(service?.durationMin ?? 30),
+      price: service ? String(service.priceCents / 100) : '',
+      currency: service ? asCurrency(service.currency) : defaultCurrency,
+      resourceIds: [...(service?.resourceIds ?? [])].sort(),
+      isOnline: service?.isOnline ?? false,
+    }),
+    [service, defaultCurrency],
+  );
+  const [form, setForm] = useState(initial);
+  // GST follows the profession's suggestion until the owner touches it.
+  const [gstEdit, setGstEdit] = useState<ServiceGst | null>(
+    service
+      ? {
+          sacCode: service.sacCode ?? '',
+          gstRateBps: service.gstRateBps,
+          gstExempt: service.gstExempt,
+        }
+      : null,
+  );
+  const gst = gstEdit ?? defaultServiceGst(suggested);
+  const [errors, setErrors] = useState<Errors>({});
+  const refs = {
+    name: useRef<HTMLInputElement>(null),
+    duration: useRef<HTMLInputElement>(null),
+    price: useRef<HTMLInputElement>(null),
+  };
+
+  const teamChanged =
+    form.resourceIds.length !== initial.resourceIds.length ||
+    form.resourceIds.some((id, i) => id !== initial.resourceIds[i]);
+  const dirty =
+    teamChanged ||
+    (gstEdit !== null && !service) ||
+    (service !== null &&
+      gstEdit !== null &&
+      (gstEdit.sacCode !== (service.sacCode ?? '') ||
+        gstEdit.gstRateBps !== service.gstRateBps ||
+        gstEdit.gstExempt !== service.gstExempt)) ||
+    (['name', 'description', 'duration', 'price', 'currency', 'isOnline'] as const).some(
+      (k) => form[k] !== initial[k],
+    );
+  const canClose = useDialogGuard(dirty, onClose);
+
+  const create = trpc.service.create.useMutation();
+  const update = trpc.service.update.useMutation();
+  const setTeam = trpc.service.setResources.useMutation();
+  const pending = create.isPending || update.isPending || setTeam.isPending;
+  const submitError = create.error ?? update.error ?? setTeam.error;
+
+  const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) =>
+    setForm((f) => ({ ...f, [k]: v }));
+
+  function validate(): Errors {
+    const e: Errors = {};
+    if (form.name.trim().length < 2) e.name = 'Give it a name of at least 2 letters.';
+    const d = Number(form.duration);
+    if (!Number.isInteger(d) || d < 5 || d > 480)
+      e.duration = 'Enter whole minutes between 5 and 480.';
+    const p = form.price.trim() === '' ? 0 : Number(form.price);
+    if (!Number.isFinite(p) || p < 0) e.price = 'Enter a price of 0 or more, like 500.';
+    if (form.currency === 'INR') {
+      const s = sacError(gst.sacCode);
+      if (s) e.sac = s;
+    }
+    return e;
+  }
+
+  async function submit(ev: React.FormEvent) {
+    ev.preventDefault();
+    const e = validate();
+    setErrors(e);
+    const first = (['name', 'duration', 'price'] as const).find((k) => e[k]);
+    if (first) {
+      refs[first].current?.focus();
+      return;
+    }
+    if (e.sac) return;
+    create.reset();
+    update.reset();
+    setTeam.reset();
+    const priceCents = Math.round((form.price.trim() === '' ? 0 : Number(form.price)) * 100);
+    const gstFields =
+      form.currency === 'INR'
+        ? {
+            sacCode: gst.sacCode.trim() || null,
+            gstRateBps: gst.gstRateBps,
+            gstExempt: gst.gstExempt,
+          }
+        : {};
+    try {
+      if (service) {
+        await update.mutateAsync({
+          id: service.id,
+          name: form.name.trim(),
+          description: form.description.trim() || null,
+          durationMin: Number(form.duration),
+          priceCents,
+          currency: form.currency,
+          isOnline: form.isOnline,
+          ...gstFields,
+        });
+        if (teamChanged) {
+          await setTeam.mutateAsync({ serviceId: service.id, resourceIds: form.resourceIds });
+        }
+        toast.success(`${form.name.trim()} saved`);
+      } else {
+        await create.mutateAsync({
+          name: form.name.trim(),
+          description: form.description.trim() || undefined,
+          durationMin: Number(form.duration),
+          priceCents,
+          currency: form.currency,
+          resourceIds: form.resourceIds,
+          isOnline: form.isOnline,
+          ...gstFields,
+        });
+        toast.success(`${form.name.trim()} added`);
+      }
+      await utils.service.list.invalidate();
+      onClose();
+    } catch {
+      // Shown below the form via the mutation's error.
+    }
+  }
+
+  const locationName = (id: string) => locations.find((l) => l.id === id)?.name;
+  const manyLocations = locations.length > 1;
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      canClose={canClose}
+      size="lg"
+      title={service ? `Edit ${service.name}` : 'Add a service'}
+      footer={
+        <>
+          <Button variant="outline" onClick={() => canClose() && onClose()}>
+            Cancel
+          </Button>
+          <Button type="submit" form={formId} pending={pending}>
+            {service ? 'Save service' : 'Add service'}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} noValidate onSubmit={submit} className="space-y-6">
+        <fieldset className="space-y-4">
+          <legend className="sr-only">Details</legend>
+          <Field label="Name" error={errors.name} required>
+            <Input
+              ref={refs.name}
+              placeholder="New patient consultation"
+              value={form.name}
+              onChange={(e) => {
+                set('name', e.target.value);
+                setErrors((x) => ({ ...x, name: undefined }));
+              }}
+            />
+          </Field>
+          <Field label="Description" optional hint="Shown on your booking page under the name.">
+            <Textarea
+              rows={2}
+              value={form.description}
+              onChange={(e) => set('description', e.target.value)}
+            />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Length in minutes" error={errors.duration} required>
               <Input
-                id="sname"
-                placeholder="e.g. New patient consultation"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+                ref={refs.duration}
+                type="number"
+                inputMode="numeric"
+                min={5}
+                max={480}
+                step={5}
+                value={form.duration}
+                onChange={(e) => {
+                  set('duration', e.target.value);
+                  setErrors((x) => ({ ...x, duration: undefined }));
+                }}
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="sdesc">Description</Label>
+            </Field>
+            <Field label="Price" error={errors.price} hint="Leave empty if it's free.">
               <Input
-                id="sdesc"
-                placeholder="optional"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                ref={refs.price}
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step="any"
+                placeholder="0"
+                value={form.price}
+                onChange={(e) => {
+                  set('price', e.target.value);
+                  setErrors((x) => ({ ...x, price: undefined }));
+                }}
               />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="sdur">Duration (min)</Label>
-                <Input
-                  id="sdur"
-                  type="number"
-                  min={5}
-                  max={480}
-                  value={duration}
-                  onChange={(e) => setDuration(Number(e.target.value))}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="sprice">Price</Label>
-                <Input
-                  id="sprice"
-                  type="number"
-                  min={0}
-                  step={50}
-                  value={price}
-                  onChange={(e) => setPrice(Number(e.target.value))}
-                />
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="scur">Currency</Label>
-              <select
-                id="scur"
-                className={SELECT_CLASS}
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as Currency)}
+            </Field>
+            <Field label="Currency">
+              <Select
+                value={form.currency}
+                onChange={(e) => set('currency', e.target.value as Currency)}
               >
                 {CURRENCIES.map((c) => (
                   <option key={c} value={c}>
-                    {CURRENCY_LABELS[c]}
+                    {CURRENCY_WORDS[c]}
                   </option>
                 ))}
-              </select>
-            </div>
-            {currency === 'INR' && <ServiceGstInputs value={gstValue} onChange={setGst} />}
-            <div className="space-y-1.5">
-              <Label>Available with</Label>
-              <div className="flex flex-wrap gap-1.5">
-                {(resources.data ?? []).map((r) => (
-                  <StaffToggle
-                    key={r.id}
-                    name={r.name}
-                    on={picked.includes(r.id)}
-                    onToggle={() => toggleResource(r.id)}
-                  />
-                ))}
-              </div>
-              <div className="text-[11px] text-ink-soft">
-                Leave all off to offer it with everyone.
-              </div>
-            </div>
-            <OnlineToggle checked={isOnline} onChange={setIsOnline} />
-            {error && <div className="text-[12px] text-danger">{error}</div>}
-            <Button onClick={onCreate} disabled={create.isPending} className="w-full">
-              {create.isPending ? 'Adding…' : '+ Add service'}
-            </Button>
+              </Select>
+            </Field>
           </div>
-        )}
-      </div>
-    </div>
-  );
-}
+        </fieldset>
 
-function EditServiceRow({
-  service,
-  onDone,
-}: {
-  service: {
-    id: string;
-    name: string;
-    description: string | null;
-    durationMin: number;
-    priceCents: number;
-    currency: string;
-  };
-  onDone: () => void;
-}) {
-  const utils = trpc.useUtils();
-  const update = trpc.service.update.useMutation({
-    onSuccess: async () => {
-      await utils.service.list.invalidate();
-      onDone();
-    },
-  });
-  const [name, setName] = useState(service.name);
-  const [description, setDescription] = useState(service.description ?? '');
-  const [duration, setDuration] = useState(service.durationMin);
-  const [price, setPrice] = useState(service.priceCents / 100);
-  const [currency, setCurrency] = useState<Currency>(asCurrency(service.currency));
-  const [error, setError] = useState<string | null>(null);
+        <fieldset className="space-y-3">
+          <legend className="text-sm font-medium text-ink">Who offers it</legend>
+          <p className="-mt-2 text-xs text-ink-soft">
+            Tick the team members who do this. Leave all unticked to offer it with everyone.
+          </p>
+          {team.length === 0 ? (
+            <p className="text-sm text-ink-mute">
+              No team members yet. Add them under Team members; until then it's offered with
+              everyone.
+            </p>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {team.map((t) => (
+                <Checkbox
+                  key={t.id}
+                  className="min-h-11 sm:min-h-0"
+                  label={t.name}
+                  description={manyLocations ? locationName(t.locationId) : (t.title ?? undefined)}
+                  checked={form.resourceIds.includes(t.id)}
+                  onCheckedChange={(on) =>
+                    set(
+                      'resourceIds',
+                      (on
+                        ? [...form.resourceIds, t.id]
+                        : form.resourceIds.filter((x) => x !== t.id)
+                      ).sort(),
+                    )
+                  }
+                />
+              ))}
+            </div>
+          )}
+        </fieldset>
 
-  function save() {
-    setError(null);
-    if (name.trim().length < 2) {
-      setError('Name must be at least 2 characters');
-      return;
-    }
-    if (!Number.isFinite(duration) || duration < 5 || duration > 480) {
-      setError('Duration must be between 5 and 480 minutes');
-      return;
-    }
-    if (!Number.isFinite(price) || price < 0) {
-      setError('Price must be zero or more');
-      return;
-    }
-    update.mutate({
-      id: service.id,
-      name: name.trim(),
-      description: description.trim() || null,
-      durationMin: Math.round(duration),
-      priceCents: Math.round(price * 100),
-      currency,
-    });
-  }
+        <fieldset className="space-y-3">
+          <legend className="text-sm font-medium text-ink">Online</legend>
+          <Checkbox
+            label="Held online, by video"
+            description="Each booking gets a video link: the team member's own meeting room if they've set one, or a new room."
+            checked={form.isOnline}
+            onCheckedChange={(v) => set('isOnline', v)}
+          />
+        </fieldset>
 
-  return (
-    <div className="px-4 sm:px-5 py-4 border-t border-border first:border-t-0 bg-surface-mute space-y-3">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="space-y-1.5">
-          <Label htmlFor={`sname-${service.id}`}>Name</Label>
-          <Input
-            id={`sname-${service.id}`}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={`sdesc-${service.id}`}>Description</Label>
-          <Input
-            id={`sdesc-${service.id}`}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-          />
-        </div>
-      </div>
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-        <div className="space-y-1.5">
-          <Label htmlFor={`sdur-${service.id}`}>Duration (min)</Label>
-          <Input
-            id={`sdur-${service.id}`}
-            type="number"
-            min={5}
-            max={480}
-            value={duration}
-            onChange={(e) => setDuration(Number(e.target.value))}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={`sprice-${service.id}`}>Price</Label>
-          <Input
-            id={`sprice-${service.id}`}
-            type="number"
-            min={0}
-            step={50}
-            value={price}
-            onChange={(e) => setPrice(Number(e.target.value))}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={`scur-${service.id}`}>Currency</Label>
-          <select
-            id={`scur-${service.id}`}
-            className={SELECT_CLASS}
-            value={currency}
-            onChange={(e) => setCurrency(e.target.value as Currency)}
-          >
-            {CURRENCIES.map((c) => (
-              <option key={c} value={c}>
-                {CURRENCY_LABELS[c]}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-      {(error || update.error) && (
-        <div className="text-[12px] text-danger">{error ?? update.error?.message}</div>
-      )}
-      <div className="flex gap-2">
-        <Button size="sm" onClick={save} disabled={update.isPending}>
-          {update.isPending ? 'Saving…' : 'Save'}
-        </Button>
-        <Button size="sm" variant="outline" onClick={onDone} disabled={update.isPending}>
-          Cancel
-        </Button>
-      </div>
-    </div>
-  );
-}
+        {form.currency === 'INR' ? (
+          <fieldset className="space-y-3">
+            <legend className="text-sm font-medium text-ink">GST</legend>
+            <ServiceGstInputs
+              value={gst}
+              sacErrorText={errors.sac}
+              onChange={(v) => {
+                setGstEdit(v);
+                setErrors((x) => ({ ...x, sac: undefined }));
+              }}
+            />
+          </fieldset>
+        ) : null}
 
-// Online sessions get a video link on every booking: the practitioner's own
-// Meet/Zoom room (Resources → Meeting link) or a generated Jitsi room.
-function OnlineToggle({
-  checked,
-  disabled,
-  onChange,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <label className="mt-2 flex items-center gap-1.5 text-[12px] text-ink-mute">
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-      <span>Online session (video link)</span>
-    </label>
+        <FormError>
+          {submitError
+            ? setTeam.error && service
+              ? `The details were saved, but who offers it wasn't: ${errorMessage(setTeam.error)}`
+              : errorMessage(submitError)
+            : null}
+        </FormError>
+      </form>
+    </Dialog>
   );
 }

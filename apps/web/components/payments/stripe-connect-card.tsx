@@ -1,126 +1,142 @@
 'use client';
 
-import { Button } from '@udyamflow/ui';
+import {
+  Badge,
+  Button,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  FormError,
+  Notice,
+  QueryError,
+  Skeleton,
+} from '@udyamflow/ui';
 import { useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useState } from 'react';
-import { useActiveRole } from '@/components/app-shell/use-role';
+import { Suspense } from 'react';
+import { useWorkspace } from '@/components/app-shell/workspace-context';
+import { errorMessage } from '@/lib/errors';
 import { trpc } from '@/lib/trpc/react';
 
-// Stripe Connect status + onboarding launcher. Lives next to the static
-// Cashfree card on /settings/payments.
+// Stripe Connect status and onboarding, for card payments in currencies
+// other than rupees. Sits next to the Cashfree card on /settings/payments.
+
+const TITLE = 'Stripe';
+const SUBTITLE = 'Card payments in US dollars and other currencies.';
 
 export function StripeConnectCard({ platformReady }: { platformReady: boolean }) {
   return (
-    <Suspense fallback={<Shell name="Stripe" subtitle="Global · USD" />}>
+    <Suspense fallback={<LoadingCard />}>
       <StripeConnectInner platformReady={platformReady} />
     </Suspense>
   );
 }
 
-function StripeConnectInner({ platformReady }: { platformReady: boolean }) {
-  const status = trpc.payment.stripeStatus.useQuery(undefined, { enabled: platformReady });
-  const connect = trpc.payment.connectStripe.useMutation();
-  const { isAdmin } = useActiveRole();
-  const search = useSearchParams();
-  const [flash, setFlash] = useState<string | null>(null);
-
-  // Show a one-line message after the user returns from Stripe onboarding.
-  useEffect(() => {
-    const v = search.get('stripe');
-    if (v === 'done') setFlash('Stripe onboarding link returned. Status updating…');
-    if (v === 'refresh') setFlash('Onboarding link expired — start again.');
-  }, [search]);
-
-  const accountId = status.data?.accountId ?? null;
-  const chargesEnabled = status.data?.chargesEnabled ?? false;
-
-  let badge: { label: string; tone: 'good' | 'pending' | 'off' } = {
-    label: 'Not connected',
-    tone: 'off',
-  };
-  if (!platformReady) badge = { label: 'Not configured', tone: 'off' };
-  else if (accountId && chargesEnabled) badge = { label: 'Connected', tone: 'good' };
-  else if (accountId) badge = { label: 'Onboarding', tone: 'pending' };
-
-  function start() {
-    connect.mutate(undefined, { onSuccess: (res) => window.location.assign(res.url) });
-  }
-
+function LoadingCard() {
   return (
-    <Shell
-      name="Stripe"
-      subtitle="Global · USD"
-      badge={
-        <span
-          className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded"
-          style={{
-            background: badge.tone === 'good' ? 'var(--accent-soft)' : 'var(--color-surface-mute)',
-            color: badge.tone === 'good' ? 'var(--accent-ink)' : 'var(--color-ink-mute)',
-          }}
-        >
-          {badge.label}
-        </span>
-      }
-    >
-      {!platformReady && (
-        <div className="mt-3 text-[12px] text-ink-mute">
-          Card payments through Stripe aren't available on this workspace yet. Contact support to
-          turn them on.
-        </div>
-      )}
-      {platformReady && (
-        <div className="mt-3 space-y-2">
-          {flash && <div className="text-[12px] text-ink-mute">{flash}</div>}
-          {status.error && <div className="text-[12px] text-danger">{status.error.message}</div>}
-          {connect.error && <div className="text-[12px] text-danger">{connect.error.message}</div>}
-          <div className="text-[12px] text-ink-mute">
-            {chargesEnabled
-              ? 'USD payments settle directly to your Stripe account.'
-              : "Until you connect, USD payments settle to the platform's Stripe account."}
-          </div>
-          {isAdmin ? (
-            <Button onClick={start} disabled={connect.isPending} variant="outline" size="sm">
-              {connect.isPending
-                ? 'Redirecting…'
-                : chargesEnabled
-                  ? 'Re-open Stripe dashboard'
-                  : accountId
-                    ? 'Resume Stripe onboarding'
-                    : 'Connect Stripe account'}
-            </Button>
-          ) : (
-            <div className="text-[12px] text-ink-soft">
-              Only owners and admins can connect Stripe.
-            </div>
-          )}
-          {accountId && (
-            <div className="text-[11px] text-ink-soft font-mono">acct: {accountId}</div>
-          )}
-        </div>
-      )}
-    </Shell>
+    <Card>
+      <CardHeader title={TITLE} description={SUBTITLE} />
+      <CardBody className="space-y-2" role="status" aria-label="Loading">
+        <Skeleton className="h-4 w-3/4" />
+        <Skeleton className="h-4 w-1/2" />
+      </CardBody>
+    </Card>
   );
 }
 
-function Shell({
-  name,
-  subtitle,
-  badge,
-  children,
-}: {
-  name: string;
-  subtitle: string;
-  badge?: React.ReactNode;
-  children?: React.ReactNode;
-}) {
+function StripeConnectInner({ platformReady }: { platformReady: boolean }) {
+  const { isAdmin, platformStaff } = useWorkspace();
+  const status = trpc.payment.stripeStatus.useQuery(undefined, { enabled: platformReady });
+  const connect = trpc.payment.connectStripe.useMutation({
+    onSuccess: (res) => window.location.assign(res.url),
+  });
+  const returned = useSearchParams().get('stripe');
+
+  if (!platformReady) {
+    return (
+      <Card>
+        <CardHeader title={TITLE} description={SUBTITLE} actions={<Badge>Not available</Badge>} />
+        <CardBody>
+          <Notice>
+            Card payments in other currencies aren't switched on for your workspace yet. Write to
+            support and we'll turn them on.
+          </Notice>
+          {platformStaff ? (
+            <p className="mt-2 text-xs text-ink-soft">Staff: the server has no Stripe keys.</p>
+          ) : null}
+        </CardBody>
+      </Card>
+    );
+  }
+
+  if (status.error) {
+    return (
+      <Card>
+        <CardHeader title={TITLE} description={SUBTITLE} />
+        <CardBody>
+          <QueryError
+            message={errorMessage(status.error)}
+            retrying={status.isFetching}
+            onRetry={() => void status.refetch()}
+          />
+        </CardBody>
+      </Card>
+    );
+  }
+
+  if (!status.data) return <LoadingCard />;
+
+  const { accountId, chargesEnabled } = status.data;
+  const badge = chargesEnabled ? (
+    <Badge tone="success" dot>
+      Connected
+    </Badge>
+  ) : accountId ? (
+    <Badge tone="warning" dot>
+      Setup not finished
+    </Badge>
+  ) : (
+    <Badge>Not connected</Badge>
+  );
+
   return (
-    <div className="bg-surface border border-border rounded-xl p-5">
-      <div className="flex items-center justify-between mb-1">
-        <div className="text-[15px] font-medium text-ink">{name}</div>
-        {badge}
-      </div>
-      <div className="text-[12px] text-ink-mute">{subtitle}</div>
-      {children}
-    </div>
+    <Card>
+      <CardHeader title={TITLE} description={SUBTITLE} actions={badge} />
+      <CardBody className="space-y-3">
+        {returned === 'done' ? (
+          <Notice tone="success">
+            Welcome back. Stripe is checking your details, which can take a few minutes.
+          </Notice>
+        ) : returned === 'refresh' ? (
+          <Notice tone="warning">That Stripe link expired. Continue setup to get a new one.</Notice>
+        ) : null}
+        <p className="text-sm text-ink-mute">
+          {chargesEnabled
+            ? 'Card payments go straight to your Stripe account.'
+            : accountId
+              ? 'Finish setting up with Stripe. Until then, card payments are collected in UdyamFlow’s account.'
+              : 'Connect your Stripe account so card payments go straight to you. Until then, they’re collected in UdyamFlow’s account.'}
+        </p>
+        {platformStaff && accountId ? (
+          <p className="break-all text-xs text-ink-soft">Staff: Stripe account {accountId}</p>
+        ) : null}
+        <FormError>{connect.error ? errorMessage(connect.error) : null}</FormError>
+      </CardBody>
+      {isAdmin ? (
+        <CardFooter className="justify-start">
+          <Button
+            variant={chargesEnabled ? 'outline' : 'primary'}
+            pending={connect.isPending}
+            onClick={() => connect.mutate()}
+          >
+            {chargesEnabled
+              ? 'Open Stripe dashboard'
+              : accountId
+                ? 'Continue Stripe setup'
+                : 'Connect Stripe'}
+          </Button>
+        </CardFooter>
+      ) : null}
+    </Card>
   );
 }

@@ -1,569 +1,429 @@
 'use client';
 
-import { useState } from 'react';
-import { useActiveRole } from '@/components/app-shell/use-role';
+import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
+import type { AppRouter } from '@udyamflow/api';
 import {
-  isOnlinePayment,
-  MarkPaidControl,
-  NewBookingButton,
-  PAY_METHOD_LABELS,
-  type ReschedulableBooking,
-  RescheduleDialog,
-} from '@/components/bookings/staff-booking';
-import { SkeletonRow } from '@/components/ui/skeleton';
-import { STATUS_LABELS } from '@/lib/booking-status';
-import { ROW_ACTION, ROW_ACTION_DANGER } from '@/lib/row-action';
+  BOOKING_STATUS_LABEL,
+  formatDate,
+  formatDuration,
+  formatMoney,
+  formatTime,
+} from '@udyamflow/tokens';
+import {
+  Badge,
+  Button,
+  type Column,
+  DataList,
+  EmptyState,
+  Field,
+  Input,
+  Page,
+  PageHeader,
+  QueryError,
+  Select,
+  SkeletonList,
+  StatusBadge,
+  Tabs,
+  useNow,
+  useToast,
+} from '@udyamflow/ui';
+import { CalendarSearch, Download, Search } from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
+import { useMemo, useState } from 'react';
+import { useActiveLocation } from '@/components/app-shell/location-context';
+import { BookingDrawer } from '@/components/bookings/booking-detail';
+import { NewBookingButton } from '@/components/bookings/staff-booking';
+import { durationMin, PAYMENT_TONE, paymentWords } from '@/lib/booking-status';
+import { downloadCsv } from '@/lib/csv';
+import { errorMessage } from '@/lib/errors';
 import { trpc } from '@/lib/trpc/react';
+import { useDebounced } from '@/lib/use-debounced';
 
-const PAYMENT_LABELS: Record<string, string> = {
-  unpaid: 'Due',
-  failed: 'Payment failed',
-  covered: 'Membership',
-  pending: 'Payment pending',
-  paid: 'Paid',
-  partially_refunded: 'Part refunded',
-  refunded: 'Refunded',
+type Row = inferRouterOutputs<AppRouter>['booking']['list'][number];
+// The list input is optional on the server (tRPC types it `void | …`); the
+// page always sends one.
+// biome-ignore lint/suspicious/noConfusingVoidType: stripping tRPC's optional-input void
+type ListInput = Exclude<inferRouterInputs<AppRouter>['booking']['list'], void | undefined>;
+
+const PAGE = 50;
+
+const TABS = [
+  { value: 'upcoming', label: 'Upcoming' },
+  { value: 'past', label: 'Past' },
+  { value: 'due', label: 'Needs payment' },
+  { value: 'cancelled', label: 'Cancelled' },
+  { value: 'all', label: 'All' },
+] as const;
+type Tab = (typeof TABS)[number]['value'];
+const isTab = (v: string | null): v is Tab => TABS.some((t) => t.value === v);
+
+const EMPTY: Record<Tab, { title: string; body: string }> = {
+  upcoming: { title: 'Nothing coming up', body: 'New bookings from your booking page show here.' },
+  past: { title: 'No past bookings yet', body: 'Finished, completed and missed visits show here.' },
+  due: { title: 'Nothing to collect', body: 'Every priced booking is paid or covered.' },
+  cancelled: {
+    title: 'No cancellations',
+    body: 'Cancelled bookings and holds that ran out show here.',
+  },
+  all: { title: 'No bookings yet', body: 'Share your booking page, or add one yourself.' },
 };
 
-const STATUSES = [
-  'pending_payment',
-  'confirmed',
-  'completed',
-  'cancelled',
-  'no_show',
-  'expired',
-] as const;
-type Status = (typeof STATUSES)[number] | '';
-
-const PAGE_SIZE = 50;
-
-function money(cents: number, currency: string | null) {
-  const value = cents / 100;
-  if (!currency) return value.toFixed(2);
-  try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(value);
-  } catch {
-    return `${currency} ${value.toFixed(2)}`;
+/** The `booking.list` filter for a tab. `nowIso` is rounded to the minute so the key is stable. */
+function filterFor(tab: Tab, nowIso: string): Partial<ListInput> {
+  switch (tab) {
+    case 'upcoming':
+      return { from: nowIso, order: 'asc', statuses: ['pending_payment', 'confirmed'] };
+    case 'past':
+      return { to: nowIso, order: 'desc', statuses: ['confirmed', 'completed', 'no_show'] };
+    case 'due':
+      return {
+        order: 'desc',
+        priced: true,
+        paymentStatuses: ['unpaid', 'failed'],
+        statuses: ['confirmed', 'completed', 'no_show'],
+      };
+    case 'cancelled':
+      return { order: 'desc', statuses: ['cancelled', 'expired'] };
+    default:
+      return { order: 'desc' };
   }
-}
-
-// <input type="date"> gives YYYY-MM-DD; filter on local-day boundaries.
-function startOfDayIso(ymd: string) {
-  return ymd ? new Date(`${ymd}T00:00:00`).toISOString() : undefined;
-}
-function endOfDayIso(ymd: string) {
-  if (!ymd) return undefined;
-  const d = new Date(`${ymd}T00:00:00`);
-  d.setDate(d.getDate() + 1);
-  return d.toISOString();
 }
 
 export default function BookingsPage() {
-  const utils = trpc.useUtils();
-  const { isAdmin } = useActiveRole();
-  const resources = trpc.resource.list.useQuery();
-  const [status, setStatus] = useState<Status>('');
-  const [resourceId, setResourceId] = useState<string>('');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [pageCount, setPageCount] = useState(1);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [actionInfo, setActionInfo] = useState<string | null>(null);
-  const [rescheduling, setRescheduling] = useState<ReschedulableBooking | null>(null);
-
-  const filters = {
-    status: status || undefined,
-    resourceId: resourceId || undefined,
-    from: startOfDayIso(from),
-    to: endOfDayIso(to),
+  const params = useSearchParams();
+  const initialTab = params.get('tab');
+  const [tab, setTabState] = useState<Tab>(isTab(initialTab) ? initialTab : 'upcoming');
+  const setTab = (t: Tab) => {
+    setTabState(t);
+    setPages(1);
+    const url = new URL(window.location.href);
+    if (t === 'upcoming') url.searchParams.delete('tab');
+    else url.searchParams.set('tab', t);
+    window.history.replaceState(null, '', url);
   };
 
-  const pages = trpc.useQueries((t) =>
-    Array.from({ length: pageCount }, (_, i) =>
-      t.booking.list({ ...filters, limit: PAGE_SIZE, offset: i * PAGE_SIZE }),
+  const shell = useActiveLocation();
+  // `undefined` follows the location picked in the sidebar.
+  const [locationChoice, setLocationChoice] = useState<string | undefined>(undefined);
+  const locationId = locationChoice ?? shell.filterId ?? 'all';
+  const [resourceId, setResourceId] = useState('all');
+  const [query, setQuery] = useState('');
+  const search = useDebounced(query.trim(), 300);
+  const [pages, setPages] = useState(1);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const toast = useToast();
+  const utils = trpc.useUtils();
+
+  const now = useNow(60_000);
+  const nowIso = useMemo(() => {
+    const d = new Date(now);
+    d.setSeconds(0, 0);
+    return d.toISOString();
+  }, [now]);
+
+  const resources = trpc.resource.list.useQuery(undefined, { staleTime: 60_000 });
+  const teamHere = (resources.data ?? []).filter(
+    (r) => locationId === 'all' || r.locationId === locationId,
+  );
+  const multiLocation = shell.locations.length > 1;
+
+  const base: ListInput = {
+    ...filterFor(tab, nowIso),
+    locationId: locationId === 'all' ? undefined : locationId,
+    resourceId: resourceId === 'all' ? undefined : resourceId,
+    search: search || undefined,
+    limit: PAGE,
+    offset: 0,
+    order: filterFor(tab, nowIso).order ?? 'desc',
+  };
+
+  const queries = trpc.useQueries((t) =>
+    Array.from({ length: pages }, (_, i) =>
+      t.booking.list({ ...base, offset: i * PAGE }, { placeholderData: (prev) => prev }),
     ),
   );
+  const first = queries[0]!;
+  const rows = queries.flatMap((q) => q.data ?? []);
+  const last = queries[queries.length - 1]!;
+  const hasMore = (last.data?.length ?? 0) === PAGE;
+  const stale = first.isPlaceholderData && first.isFetching;
 
-  function resetPaging<T>(setter: (v: T) => void) {
-    return (v: T) => {
-      setter(v);
-      setPageCount(1);
-    };
+  const [exporting, setExporting] = useState(false);
+  async function exportCsv() {
+    setExporting(true);
+    try {
+      const all: Row[] = [];
+      for (let offset = 0; offset < 10_000; offset += 200) {
+        const chunk = await utils.booking.list.fetch({ ...base, limit: 200, offset });
+        all.push(...chunk);
+        if (chunk.length < 200) break;
+      }
+      downloadCsv(`bookings-${tab}-${nowIso.slice(0, 10)}.csv`, [
+        [
+          'Date',
+          'Time',
+          'Time zone',
+          'Customer',
+          'Phone',
+          'Email',
+          'Service',
+          'Minutes',
+          'With',
+          'Location',
+          'Status',
+          'Payment',
+          'Amount',
+          'Refunded',
+        ],
+        ...all.map((b) => [
+          formatDate(b.slotStart, b.timezone, { year: 'always' }),
+          formatTime(b.slotStart, b.timezone),
+          b.timezone,
+          b.customerName,
+          b.customerPhone ?? '',
+          b.customerEmail ?? '',
+          b.serviceName ?? '',
+          String(durationMin(b)),
+          b.resourceName,
+          b.locationName,
+          BOOKING_STATUS_LABEL[b.status] ?? b.status,
+          paymentWords(b),
+          b.amountCents ? formatMoney(b.amountCents, b.currency ?? 'INR') : '',
+          b.refundedCents ? formatMoney(b.refundedCents, b.currency ?? 'INR') : '',
+        ]),
+      ]);
+      toast.success(`Exported ${all.length} ${all.length === 1 ? 'booking' : 'bookings'}`);
+    } catch (err) {
+      toast.error(errorMessage(err, "Couldn't export the bookings. Try again."));
+    } finally {
+      setExporting(false);
+    }
   }
 
-  // Booking id the last Complete / No-show applied to, offered as Undo.
-  const [undoId, setUndoId] = useState<string | null>(null);
-  const onDone = (msg?: string) => {
-    setActionError(null);
-    setActionInfo(msg ?? null);
-    setUndoId(null);
-    return utils.booking.invalidate();
-  };
-  const onError = (err: { message: string }) => {
-    setActionInfo(null);
-    setActionError(err.message);
-  };
-
-  const cancel = trpc.booking.cancel.useMutation({
-    onSuccess: (res) =>
-      onDone(
-        res.refunded
-          ? 'Booking cancelled and refunded.'
-          : res.refundPending
-            ? 'Booking cancelled. Refund is processing.'
-            : res.refundError
-              ? `Booking cancelled, but the refund failed: ${res.refundError} Retry it from Refund.`
-              : 'Booking cancelled.',
+  const columns: Column<Row>[] = [
+    {
+      key: 'when',
+      header: 'When',
+      width: '11rem',
+      cell: (b) => (
+        <span className="block">
+          <span className="block font-medium tabular-nums text-ink">
+            {formatTime(b.slotStart, b.timezone)}
+          </span>
+          <span className="block text-sm text-ink-mute">
+            {formatDate(b.slotStart, b.timezone, { weekday: true })}
+          </span>
+        </span>
       ),
-    onError,
-  });
-  const noShow = trpc.booking.markNoShow.useMutation({
-    onSuccess: async (_res, vars) => {
-      await onDone('Marked as no-show.');
-      setUndoId(vars.id);
     },
-    onError,
-  });
-  const complete = trpc.booking.markComplete.useMutation({
-    onSuccess: async (_res, vars) => {
-      await onDone('Marked as completed.');
-      setUndoId(vars.id);
-    },
-    onError,
-  });
-  const reopen = trpc.booking.reopen.useMutation({
-    onSuccess: () => onDone('Booking is confirmed again.'),
-    onError,
-  });
-  const refund = trpc.payment.refund.useMutation({
-    onSuccess: (res) =>
-      onDone(
-        res.pending
-          ? 'Refund requested. Awaiting gateway confirmation.'
-          : res.paymentStatus === 'refunded'
-            ? 'Refund completed.'
-            : 'Partial refund completed.',
+    {
+      key: 'customer',
+      header: 'Customer',
+      cell: (b) => (
+        <span className="block min-w-0">
+          <span className="block truncate font-medium text-ink">{b.customerName}</span>
+          <span className="block truncate text-sm text-ink-mute">
+            {b.customerPhone ?? b.customerEmail ?? ''}
+          </span>
+        </span>
       ),
-    onError,
-  });
-  const invoicing = trpc.invoicing.status.useQuery();
-  const invoices = trpc.invoicing.list.useQuery();
-  const createInvoice = trpc.invoicing.create.useMutation({
-    onSuccess: () => {
-      utils.invoicing.list.invalidate();
-      onDone('Invoice issued.');
     },
-    onError,
-  });
-  const busy =
-    reopen.isPending ||
-    cancel.isPending ||
-    noShow.isPending ||
-    complete.isPending ||
-    refund.isPending;
+    {
+      key: 'service',
+      header: 'Service',
+      cell: (b) => (
+        <span className="block min-w-0">
+          <span className="block truncate text-ink">{b.serviceName ?? 'Appointment'}</span>
+          <span className="block text-sm text-ink-mute">
+            {formatDuration(durationMin(b))}
+            {multiLocation ? `, ${b.locationName}` : ''}
+          </span>
+        </span>
+      ),
+    },
+    { key: 'with', header: 'With', hideOnMobile: true, cell: (b) => b.resourceName },
+    {
+      key: 'status',
+      header: 'Status',
+      cell: (b) => {
+        const pay = paymentWords(b);
+        return (
+          <span className="flex flex-wrap items-center gap-1.5">
+            <StatusBadge status={b.status} />
+            {pay && b.status !== 'cancelled' && b.status !== 'expired' ? (
+              <Badge tone={PAYMENT_TONE[b.paymentStatus] ?? 'neutral'}>{pay}</Badge>
+            ) : null}
+          </span>
+        );
+      },
+    },
+    {
+      key: 'amount',
+      header: 'Amount',
+      align: 'end',
+      hideOnMobile: true,
+      cell: (b) =>
+        b.amountCents ? (
+          <span className="tabular-nums">{formatMoney(b.amountCents, b.currency ?? 'INR')}</span>
+        ) : (
+          <span className="text-ink-mute">Free</span>
+        ),
+    },
+  ];
 
-  function onRefund(b: {
-    id: string;
-    amountCents: number | null;
-    refundedCents: number;
-    currency: string | null;
-  }) {
-    const remaining = b.amountCents != null ? b.amountCents - b.refundedCents : null;
-    const input = window.prompt(
-      remaining != null
-        ? `Refund amount (max ${money(remaining, b.currency)}). Leave blank for a full refund.`
-        : 'Refund amount. Leave blank for a full refund.',
-      '',
-    );
-    if (input === null) return;
-    const trimmed = input.trim();
-    if (!trimmed) {
-      refund.mutate({ bookingId: b.id });
-      return;
-    }
-    const amount = Number(trimmed);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setActionError('Enter a positive refund amount.');
-      return;
-    }
-    const amountCents = Math.round(amount * 100);
-    if (remaining != null && amountCents > remaining) {
-      setActionError(`You can refund at most ${money(remaining, b.currency)}.`);
-      return;
-    }
-    refund.mutate({ bookingId: b.id, amountCents });
-  }
-
-  const bookings = pages.flatMap((p) => p.data ?? []);
-  const firstLoading = pages[0]?.isLoading ?? true;
-  const loadingMore = pages.some((p, i) => i > 0 && p.isLoading);
-  const listError = pages.find((p) => p.error)?.error ?? null;
-  const lastPage = pages[pages.length - 1];
-  const hasMore = !!lastPage?.data && lastPage.data.length === PAGE_SIZE;
-  const resById = new Map((resources.data ?? []).map((r) => [r.id, r]));
-  const invoiceByBooking = new Map((invoices.data ?? []).map((i) => [i.bookingId, i]));
-  const canInvoice = (invoicing.data?.provider ?? 'none') !== 'none';
-  const selectClass =
-    'text-[13px] bg-surface border border-border rounded-md px-2.5 py-1.5 text-ink';
+  const filtered = !!search || resourceId !== 'all';
 
   return (
-    <div className="px-4 sm:px-8 lg:px-12 py-8 sm:py-10 max-w-[1280px] mx-auto">
-      <div className="flex justify-between items-end mb-8 gap-4 flex-wrap">
-        <div>
-          <div className="text-[11px] text-ink-soft uppercase tracking-wider mb-2 font-mono">
-            Bookings
+    <Page width="wide">
+      <PageHeader
+        title="Bookings"
+        description="Every booking, coming up and past. Open one to take payment, reschedule or cancel."
+        actions={
+          <>
+            <Button
+              variant="outline"
+              onClick={exportCsv}
+              pending={exporting}
+              disabled={!rows.length}
+            >
+              <Download aria-hidden />
+              Export CSV
+            </Button>
+            <NewBookingButton
+              prefill={{ locationId: locationId === 'all' ? undefined : locationId }}
+              onCreated={(id) => setOpenId(id)}
+            />
+          </>
+        }
+      />
+
+      <Tabs
+        label="Show bookings"
+        options={[...TABS]}
+        value={tab}
+        onChange={setTab}
+        className="mb-4"
+      />
+
+      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+        <Field label="Search" className="sm:col-span-2 lg:col-span-1">
+          <div className="relative">
+            <Search
+              aria-hidden
+              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-soft"
+            />
+            <Input
+              type="search"
+              placeholder="Name, phone or email"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPages(1);
+              }}
+              className="pl-9"
+            />
           </div>
-          <h1 className="text-[32px] font-medium tracking-tight text-ink">All bookings</h1>
-        </div>
-        <div className="flex gap-2 items-center flex-wrap">
-          <NewBookingButton
-            className="px-3.5 py-1.5 rounded-md text-[13px] font-medium text-[var(--accent-fg)]"
-            style={{ background: 'var(--accent)' }}
-          />
-          <label className="flex items-center gap-1.5 text-[12px] text-ink-mute">
-            From
-            <input
-              type="date"
-              className={selectClass}
-              value={from}
-              max={to || undefined}
-              onChange={(e) => resetPaging(setFrom)(e.target.value)}
-            />
-          </label>
-          <label className="flex items-center gap-1.5 text-[12px] text-ink-mute">
-            To
-            <input
-              type="date"
-              className={selectClass}
-              value={to}
-              min={from || undefined}
-              onChange={(e) => resetPaging(setTo)(e.target.value)}
-            />
-          </label>
-          <select
-            aria-label="Filter by status"
-            className={selectClass}
-            value={status}
-            onChange={(e) => resetPaging(setStatus)(e.target.value as Status)}
-          >
-            <option value="">All statuses</option>
-            {STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {STATUS_LABELS[s]?.label ?? s}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by team member"
-            className={selectClass}
+        </Field>
+        {multiLocation ? (
+          <Field label="Location">
+            <Select
+              value={locationId}
+              onChange={(e) => {
+                setLocationChoice(e.target.value);
+                setResourceId('all');
+                setPages(1);
+              }}
+            >
+              <option value="all">All locations</option>
+              {shell.locations.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        ) : null}
+        <Field label="With">
+          <Select
             value={resourceId}
-            onChange={(e) => resetPaging(setResourceId)(e.target.value)}
+            onChange={(e) => {
+              setResourceId(e.target.value);
+              setPages(1);
+            }}
           >
-            <option value="">Everyone</option>
-            {(resources.data ?? []).map((r) => (
+            <option value="all">Anyone</option>
+            {teamHere.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.name}
               </option>
             ))}
-          </select>
-          {(from || to) && (
-            <button
-              type="button"
-              className="text-[12px] text-ink-mute hover:text-ink"
-              onClick={() => {
-                setFrom('');
-                setTo('');
-                setPageCount(1);
-              }}
-            >
-              Clear dates
-            </button>
-          )}
-        </div>
+          </Select>
+        </Field>
       </div>
 
-      {actionError && (
-        <div className="mb-4 text-[12px] text-danger bg-danger/10 border border-danger/20 rounded-md px-3 py-2 flex justify-between gap-3">
-          <span>{actionError}</span>
-          <button type="button" onClick={() => setActionError(null)} aria-label="Dismiss">
-            ×
-          </button>
-        </div>
-      )}
-      {actionInfo && !actionError && (
-        <div role="status" className="mb-4 text-[12px] text-success flex items-center gap-3">
-          <span>{actionInfo}</span>
-          {undoId && (
-            <button
-              type="button"
-              className="min-h-8 px-2 rounded-md border border-border text-ink bg-surface hover:bg-surface-mute"
-              onClick={() => reopen.mutate({ id: undoId })}
-              disabled={reopen.isPending}
-            >
-              {reopen.isPending ? 'Undoing…' : 'Undo'}
-            </button>
-          )}
-        </div>
-      )}
-
-      <div className="bg-surface border border-border rounded-xl overflow-hidden">
-        <div className="hidden lg:grid grid-cols-[160px_minmax(0,1fr)_170px_150px_320px] px-5 py-3 border-b border-border text-[10px] uppercase tracking-wider text-ink-soft font-mono">
-          <div>When</div>
-          <div>Customer</div>
-          <div>Resource</div>
-          <div>Status</div>
-          <div>Actions</div>
-        </div>
-        {firstLoading ? (
-          <>
-            <SkeletonRow cols={5} />
-            <SkeletonRow cols={5} />
-            <SkeletonRow cols={5} />
-            <SkeletonRow cols={5} />
-          </>
-        ) : listError && bookings.length === 0 ? (
-          <div className="p-12 text-center text-[13px] text-danger">
-            Couldn't load bookings: {listError.message}
-          </div>
-        ) : bookings.length === 0 ? (
-          <div className="p-12 text-center text-[13px] text-ink-mute">
-            No bookings match these filters.
-          </div>
-        ) : (
-          bookings.map((b) => {
-            const r = resById.get(b.resourceId);
-            const isConfirmed = b.status === 'confirmed';
-            const isPendingPayment = b.status === 'pending_payment';
-            const isPaid = b.paymentStatus === 'paid' || b.paymentStatus === 'partially_refunded';
-            // Desk payments (cash / UPI / card) are refunded by hand, not through a gateway.
-            const refundable = isPaid && isOnlinePayment(b.paymentProvider);
-            const owes =
-              !!b.amountCents &&
-              (b.paymentStatus === 'unpaid' || b.paymentStatus === 'failed') &&
-              (isConfirmed || b.status === 'completed' || b.status === 'no_show');
-            const meta = STATUS_LABELS[b.status] ?? { label: b.status, color: 'var(--color-ink)' };
-            const inv = invoiceByBooking.get(b.id);
-            const payLabel =
-              b.paymentStatus === 'unpaid' && !b.amountCents
-                ? undefined
-                : b.paymentStatus === 'paid' &&
-                    b.paymentProvider &&
-                    !isOnlinePayment(b.paymentProvider)
-                  ? `Paid · ${PAY_METHOD_LABELS[b.paymentProvider] ?? b.paymentProvider}`
-                  : PAYMENT_LABELS[b.paymentStatus];
-            return (
-              <div
-                key={b.id}
-                className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 lg:gap-0 lg:grid-cols-[160px_minmax(0,1fr)_170px_150px_320px] px-4 sm:px-5 py-3.5 border-t border-border first:border-t-0 sm:items-start lg:items-center hover:bg-surface-mute"
+      {first.error && !first.data ? (
+        <QueryError
+          message={errorMessage(first.error)}
+          retrying={first.isFetching}
+          onRetry={() => void first.refetch()}
+        />
+      ) : !first.data ? (
+        <SkeletonList rows={6} />
+      ) : (
+        <div aria-busy={stale} className={stale ? 'opacity-70 transition-opacity' : undefined}>
+          <DataList
+            rows={rows}
+            columns={columns}
+            rowKey={(b) => b.id}
+            rowLabel={(b) =>
+              `${b.customerName}, ${formatDate(b.slotStart, b.timezone)} at ${formatTime(b.slotStart, b.timezone)}`
+            }
+            onRowClick={(b) => setOpenId(b.id)}
+            caption="Bookings"
+            empty={
+              <EmptyState
+                icon={<CalendarSearch />}
+                title={filtered ? 'No bookings match' : EMPTY[tab].title}
+                body={
+                  filtered ? 'Try another name or number, or clear the filters.' : EMPTY[tab].body
+                }
+                action={
+                  filtered ? (
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        setQuery('');
+                        setResourceId('all');
+                      }}
+                    >
+                      Clear filters
+                    </Button>
+                  ) : undefined
+                }
+              />
+            }
+          />
+          {last.error ? (
+            <div className="mt-4">
+              <QueryError message={errorMessage(last.error)} onRetry={() => void last.refetch()} />
+            </div>
+          ) : hasMore ? (
+            <div className="mt-4 flex justify-center">
+              <Button
+                variant="outline"
+                pending={last.isFetching && !last.data}
+                onClick={() => setPages((p) => p + 1)}
               >
-                <div className="text-[12px] font-mono tabular-nums text-ink">
-                  {b.slotStart.toLocaleString([], {
-                    timeZone: b.timezone,
-                    month: 'short',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    hour12: false,
-                  })}
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[14px] font-medium text-ink break-words">
-                    {b.customerName}
-                  </div>
-                  <div className="text-[12px] text-ink-mute break-all">
-                    {b.customerEmail ?? b.customerPhone ?? '—'}
-                  </div>
-                  {(b.meetingUrl || b.source) && (
-                    <div className="flex gap-2 mt-0.5 text-[11px]">
-                      {b.meetingUrl && (
-                        <a
-                          href={b.meetingUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-ink-mute hover:text-ink underline"
-                        >
-                          Join online
-                        </a>
-                      )}
-                      {b.source && <span className="font-mono text-ink-soft">via {b.source}</span>}
-                    </div>
-                  )}
-                </div>
-                <div className="text-[13px] text-ink-mute">{r?.name ?? '—'}</div>
-                <div className="flex flex-col items-start gap-1">
-                  <span
-                    className="text-[10px] px-2 py-0.5 rounded font-medium uppercase tracking-wider"
-                    style={{ background: 'var(--accent-soft)', color: meta.color }}
-                  >
-                    {meta.label}
-                  </span>
-                  {payLabel && (
-                    <span className="text-[10px] text-ink-mute font-mono">
-                      {payLabel}
-                      {b.amountCents ? ` · ${money(b.amountCents, b.currency)}` : ''}
-                    </span>
-                  )}
-                  {b.customerConfirmedAt && isConfirmed && (
-                    <span
-                      className="text-[10px] text-ink-mute"
-                      title={`Customer confirmed via WhatsApp on ${b.customerConfirmedAt.toLocaleString()}`}
-                    >
-                      ✓ Confirmed by customer
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-x-3 lg:gap-x-2 gap-y-1 text-[12px] sm:col-span-2 lg:col-span-1">
-                  {inv ? (
-                    inv.hostedUrl ? (
-                      <a
-                        href={inv.hostedUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-ink hover:underline underline-offset-2"
-                        title={`${inv.provider} invoice · ${inv.status}`}
-                      >
-                        {inv.number ? `Invoice ${inv.number}` : 'Invoice'} ↗
-                      </a>
-                    ) : (
-                      <span className="text-ink-mute" title={inv.provider}>
-                        {inv.status === 'pending' ? 'Invoicing…' : `Invoice ${inv.number ?? ''}`}
-                      </span>
-                    )
-                  ) : (
-                    isAdmin &&
-                    canInvoice &&
-                    b.serviceId &&
-                    b.status !== 'cancelled' &&
-                    b.status !== 'expired' && (
-                      <button
-                        type="button"
-                        className={ROW_ACTION}
-                        onClick={() => createInvoice.mutate({ bookingId: b.id })}
-                        disabled={createInvoice.isPending}
-                      >
-                        {createInvoice.isPending && createInvoice.variables?.bookingId === b.id
-                          ? 'Invoicing…'
-                          : 'Invoice'}
-                      </button>
-                    )
-                  )}
-                  {owes && (
-                    <MarkPaidControl
-                      bookingId={b.id}
-                      disabled={busy}
-                      onDone={(msg) => void onDone(msg)}
-                      onError={onError}
-                    />
-                  )}
-                  {isConfirmed && (
-                    <>
-                      <button
-                        type="button"
-                        className={ROW_ACTION}
-                        onClick={() => complete.mutate({ id: b.id })}
-                        disabled={busy}
-                      >
-                        Complete
-                      </button>
-                      <button
-                        type="button"
-                        className={ROW_ACTION}
-                        onClick={() =>
-                          setRescheduling({
-                            id: b.id,
-                            customerName: b.customerName,
-                            locationId: b.locationId,
-                            resourceId: b.resourceId,
-                            slotStart: b.slotStart,
-                            slotEnd: b.slotEnd,
-                            timezone: b.timezone,
-                          })
-                        }
-                        disabled={busy}
-                      >
-                        Reschedule
-                      </button>
-                      <button
-                        type="button"
-                        className={ROW_ACTION_DANGER}
-                        onClick={() => noShow.mutate({ id: b.id })}
-                        disabled={busy}
-                      >
-                        No-show
-                      </button>
-                    </>
-                  )}
-                  {(isConfirmed || isPendingPayment) && (
-                    <button
-                      type="button"
-                      className={ROW_ACTION_DANGER}
-                      onClick={() => {
-                        const msg = isPaid
-                          ? 'Cancel this booking WITHOUT refunding the customer?'
-                          : 'Cancel this booking?';
-                        if (confirm(msg)) cancel.mutate({ id: b.id });
-                      }}
-                      disabled={busy}
-                    >
-                      Cancel
-                    </button>
-                  )}
-                  {isAdmin && isConfirmed && refundable && (
-                    <button
-                      type="button"
-                      className={ROW_ACTION_DANGER}
-                      onClick={() => {
-                        if (confirm('Cancel this booking and refund the customer in full?')) {
-                          cancel.mutate({ id: b.id, refund: true });
-                        }
-                      }}
-                      disabled={busy}
-                    >
-                      Cancel + refund
-                    </button>
-                  )}
-                  {isAdmin && refundable && (
-                    <button
-                      type="button"
-                      className={ROW_ACTION_DANGER}
-                      onClick={() => onRefund(b)}
-                      disabled={busy}
-                    >
-                      Refund
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      <RescheduleDialog
-        booking={rescheduling}
-        onClose={() => setRescheduling(null)}
-        onDone={(msg) => {
-          setRescheduling(null);
-          setActionError(null);
-          setActionInfo(msg);
-        }}
-      />
-
-      {listError && bookings.length > 0 && (
-        <div className="mt-3 text-[12px] text-danger">{listError.message}</div>
-      )}
-      {hasMore && (
-        <div className="mt-4 text-center">
-          <button
-            type="button"
-            className="px-4 py-2 rounded-md text-[13px] font-medium border border-border bg-surface text-ink disabled:opacity-50"
-            onClick={() => setPageCount((n) => n + 1)}
-            disabled={loadingMore}
-          >
-            {loadingMore ? 'Loading…' : 'Load more'}
-          </button>
+                Show more
+              </Button>
+            </div>
+          ) : rows.length > PAGE ? (
+            <p className="mt-4 text-center text-sm text-ink-mute">That's all {rows.length}.</p>
+          ) : null}
         </div>
       )}
-    </div>
+
+      <BookingDrawer bookingId={openId} onClose={() => setOpenId(null)} />
+    </Page>
   );
 }

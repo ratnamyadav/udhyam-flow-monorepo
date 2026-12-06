@@ -1,176 +1,263 @@
 'use client';
 
 import { APPROACHING_RATIO, formatLakh } from '@udyamflow/api/gst';
-import { Button, Input } from '@udyamflow/ui';
+import {
+  Badge,
+  Button,
+  buttonVariants,
+  Card,
+  CardBody,
+  CardHeader,
+  Field,
+  FormError,
+  Input,
+  Notice,
+  QueryError,
+  Skeleton,
+  useToast,
+} from '@udyamflow/ui';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
+import { useWorkspace } from '@/components/app-shell/workspace-context';
+import { errorMessage } from '@/lib/errors';
 import { trpc } from '@/lib/trpc/react';
 
-// GST registration limit: FY turnover through UdyamFlow against the ₹20
-// lakh (₹10 lakh in some NE states) threshold. Unregistered stores are told
-// when they're close and when they must register; registered stores just
-// see their turnover.
+// GST registration limit: this financial year's turnover through UdyamFlow
+// against the ₹20 lakh (₹10 lakh in some north-eastern states) threshold.
+// Unregistered businesses are told when they're close and when they must
+// register; registered ones just see their turnover.
 
 const SOURCE_LABEL = {
-  store: 'your setting',
-  state: 'lower limit for your state',
-  platform: 'UdyamFlow default',
-  statutory: 'standard limit for services',
+  store: 'the limit you set',
+  state: 'the lower limit for your state',
+  platform: 'UdyamFlow’s default',
+  statutory: 'the standard limit for services',
 } as const;
 
-function lakh(cents: number) {
-  return formatLakh(cents);
-}
+// Server bounds, in rupees.
+const MIN_LIMIT = 1_00_000;
+const MAX_LIMIT = 2_00_00_000;
 
 export function GstTurnoverPanel() {
-  const utils = trpc.useUtils();
+  const { isAdmin } = useWorkspace();
   const t = trpc.invoicing.gstTurnover.useQuery();
-  const save = trpc.invoicing.setGstTurnoverLimit.useMutation({
-    onSuccess: () => {
-      utils.invoicing.gstTurnover.invalidate();
-      setEditing(false);
-    },
-  });
   const [editing, setEditing] = useState(false);
-  const [custom, setCustom] = useState('');
-  useEffect(() => {
-    if (t.data?.storeLimitCents) setCustom(String(t.data.storeLimitCents / 100));
-  }, [t.data?.storeLimitCents]);
+
+  if (t.error) {
+    return (
+      <QueryError
+        title="Your GST turnover didn't load"
+        message={errorMessage(t.error)}
+        retrying={t.isFetching}
+        onRetry={() => void t.refetch()}
+      />
+    );
+  }
+  if (!t.data) {
+    return (
+      <Card>
+        <CardBody className="space-y-3" role="status" aria-label="Loading">
+          <Skeleton className="h-5 w-48" />
+          <Skeleton className="h-2 w-full rounded-full" />
+          <Skeleton className="h-4 w-2/3" />
+        </CardBody>
+      </Card>
+    );
+  }
 
   const d = t.data;
-  if (!d?.applicable) return null;
+  if (!d.applicable) return null;
   const pct = Math.min(100, Math.round((d.turnoverCents / d.limitCents) * 100));
-  const warn = !d.registered && d.level !== 'ok';
+  const bar = d.registered
+    ? 'bg-ink'
+    : d.level === 'exceeded'
+      ? 'bg-danger'
+      : d.level === 'approaching'
+        ? 'bg-warning'
+        : 'bg-ink';
 
   return (
-    <div className="bg-surface border border-border rounded-xl p-5 space-y-4">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <div className="text-[15px] font-medium text-ink">GST registration limit</div>
-          <div className="text-[12px] text-ink-mute mt-1">
-            FY {d.financialYear} turnover through UdyamFlow:{' '}
-            <strong>{lakh(d.turnoverCents)}</strong> of {lakh(d.limitCents)} (
-            {SOURCE_LABEL[d.limitSource]}).
+    <Card>
+      <CardHeader
+        title="GST registration limit"
+        description={`Financial year ${d.financialYear}`}
+        actions={
+          d.registered ? (
+            <Badge tone="success" dot>
+              GST registered
+            </Badge>
+          ) : (
+            <Badge>Not registered</Badge>
+          )
+        }
+      />
+      <CardBody className="space-y-4">
+        <div className="space-y-2">
+          <p className="text-sm text-ink-mute">
+            Turnover through UdyamFlow:{' '}
+            <span className="font-medium text-ink tabular-nums">{formatLakh(d.turnoverCents)}</span>{' '}
+            of <span className="tabular-nums">{formatLakh(d.limitCents)}</span>, which is{' '}
+            {SOURCE_LABEL[d.limitSource]}.
+          </p>
+          <div
+            role="progressbar"
+            aria-label="Turnover against the GST registration limit"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={pct}
+            className="h-2 overflow-hidden rounded-full bg-surface-mute"
+          >
+            <div className={`h-full rounded-full ${bar}`} style={{ width: `${pct}%` }} />
           </div>
         </div>
-        <span
-          className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded shrink-0"
-          style={{
-            background: d.registered ? 'var(--accent-soft)' : 'var(--color-surface-mute)',
-            color: d.registered ? 'var(--accent-ink)' : 'var(--color-ink-mute)',
-          }}
-        >
-          {d.registered ? 'GST registered' : 'Not registered'}
-        </span>
-      </div>
 
-      <div className="h-2 rounded-full bg-surface-mute overflow-hidden" aria-hidden>
-        <div
-          className="h-full rounded-full"
-          style={{
-            width: `${pct}%`,
-            background: warn ? 'var(--color-danger)' : 'var(--accent)',
-          }}
-        />
-      </div>
+        {d.registered ? (
+          <p className="text-sm text-ink-mute">
+            You're registered for GST, so every invoice charges GST.
+          </p>
+        ) : d.level === 'exceeded' ? (
+          <Notice tone="danger" title={`Your turnover has crossed ${formatLakh(d.limitCents)}`}>
+            You need to apply for GST registration within 30 days. Once you have a GSTIN, tick
+            “We're registered for GST” in your GST profile below and invoices will charge GST.
+          </Notice>
+        ) : d.level === 'approaching' ? (
+          <Notice tone="warning" title={`You're at ${pct}% of the limit`}>
+            Plan your GST registration now. You must register within 30 days of crossing{' '}
+            {formatLakh(d.limitCents)}.
+          </Notice>
+        ) : (
+          <p className="text-sm text-ink-mute">
+            You're below the limit, so you can issue bills of supply without GST. We'll let you know
+            at {Math.round(APPROACHING_RATIO * 100)}%.
+          </p>
+        )}
+        <p className="text-xs text-ink-soft">
+          This counts paid bookings and membership payments in rupees through UdyamFlow only. Add
+          any other sales under the same PAN when you judge the limit.
+        </p>
 
-      {d.registered ? (
-        <div className="text-[12px] text-ink-mute">
-          You're GST-registered, so GST is charged on every invoice.
-        </div>
-      ) : d.level === 'exceeded' ? (
-        <div className="text-[13px] text-danger">
-          Your turnover has crossed {lakh(d.limitCents)}. You must apply for GST registration within
-          30 days. Once you have a GSTIN, turn on <em>GST-registered</em> in the GST profile below —
-          invoices will then charge GST.
-        </div>
-      ) : d.level === 'approaching' ? (
-        <div className="text-[13px] text-ink">
-          You're at {pct}% of the {lakh(d.limitCents)} limit. Plan your GST registration — you must
-          register within 30 days of crossing it.
-        </div>
-      ) : (
-        <div className="text-[12px] text-ink-mute">
-          Below the limit — you can issue Bills of Supply without GST. We'll warn you at{' '}
-          {Math.round(APPROACHING_RATIO * 100)}%.
-        </div>
-      )}
-      <div className="text-[11px] text-ink-soft">
-        Counts paid bookings and membership payments in INR through UdyamFlow only — add any other
-        sales under the same PAN when judging the limit.
-      </div>
-
-      {editing ? (
-        <div className="flex items-center gap-2 text-[13px] text-ink">
-          Limit ₹
-          <Input
-            aria-label="Registration limit in rupees"
-            type="number"
-            min={100000}
-            step={100000}
-            className="w-36 h-8"
-            value={custom}
-            onChange={(e) => setCustom(e.target.value)}
-          />
-          <Button
-            size="sm"
-            disabled={save.isPending}
-            onClick={() => save.mutate({ limitCents: Math.round(Number(custom) * 100) })}
-          >
-            Save
-          </Button>
-          {d.storeLimitCents !== null && (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={save.isPending}
-              onClick={() => save.mutate({ limitCents: null })}
-            >
-              Use default
+        {isAdmin ? (
+          editing ? (
+            <LimitForm
+              storeLimitCents={d.storeLimitCents}
+              limitCents={d.limitCents}
+              onDone={() => setEditing(false)}
+            />
+          ) : (
+            <Button variant="outline" onClick={() => setEditing(true)}>
+              Change limit
             </Button>
-          )}
-          <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
-            Cancel
-          </Button>
-        </div>
-      ) : (
-        <button
-          type="button"
-          className="text-[12px] text-ink-mute hover:text-ink"
-          onClick={() => setEditing(true)}
-        >
-          Change limit
-        </button>
-      )}
-      {save.error && <div className="text-[12px] text-danger">{save.error.message}</div>}
-    </div>
+          )
+        ) : null}
+      </CardBody>
+    </Card>
   );
 }
 
-// Compact nudge for the dashboard — only when an unregistered store is
+function LimitForm({
+  storeLimitCents,
+  limitCents,
+  onDone,
+}: {
+  storeLimitCents: number | null;
+  limitCents: number;
+  onDone: () => void;
+}) {
+  const utils = trpc.useUtils();
+  const toast = useToast();
+  const [value, setValue] = useState(String((storeLimitCents ?? limitCents) / 100));
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const save = trpc.invoicing.setGstTurnoverLimit.useMutation({
+    onSuccess: async () => {
+      await utils.invoicing.gstTurnover.invalidate();
+      toast.success('Limit saved');
+      onDone();
+    },
+  });
+  const reset = trpc.invoicing.setGstTurnoverLimit.useMutation({
+    onSuccess: async () => {
+      await utils.invoicing.gstTurnover.invalidate();
+      toast.success('Standard limit restored');
+      onDone();
+    },
+  });
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const rupees = Number(value.replace(/[,\s]/g, ''));
+    if (!Number.isFinite(rupees) || rupees < MIN_LIMIT || rupees > MAX_LIMIT) {
+      setError('Enter an amount between ₹1,00,000 and ₹2,00,00,000.');
+      inputRef.current?.focus();
+      return;
+    }
+    save.mutate({ limitCents: Math.round(rupees * 100) });
+  }
+
+  return (
+    <form noValidate onSubmit={submit} className="space-y-3">
+      <Field
+        label="Registration limit in rupees"
+        error={error}
+        hint="Only change this if your accountant says a different limit applies to you."
+        className="max-w-xs"
+      >
+        <Input
+          ref={inputRef}
+          inputMode="numeric"
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setError(null);
+          }}
+        />
+      </Field>
+      <FormError>{save.error ? errorMessage(save.error) : null}</FormError>
+      <FormError>{reset.error ? errorMessage(reset.error) : null}</FormError>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" pending={save.isPending} disabled={reset.isPending}>
+          Save limit
+        </Button>
+        {storeLimitCents !== null ? (
+          <Button
+            type="button"
+            variant="outline"
+            pending={reset.isPending}
+            disabled={save.isPending}
+            onClick={() => reset.mutate({ limitCents: null })}
+          >
+            Use the standard limit
+          </Button>
+        ) : null}
+        <Button type="button" variant="ghost" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+// Compact nudge for the dashboard: only when an unregistered business is
 // close to or over the limit.
 export function GstTurnoverBanner() {
   const t = trpc.invoicing.gstTurnover.useQuery();
   const d = t.data;
   if (!d?.applicable || d.registered || d.level === 'ok') return null;
   return (
-    <div
-      className="mb-6 px-4 py-3 rounded-lg border text-[13px] flex items-center justify-between gap-4"
-      style={{
-        borderColor: d.level === 'exceeded' ? 'var(--color-danger)' : 'var(--color-border)',
-      }}
+    <Notice
+      tone={d.level === 'exceeded' ? 'danger' : 'warning'}
+      className="mb-6"
+      action={
+        <Link href="/settings/invoicing" className={buttonVariants({ variant: 'outline' })}>
+          Review GST
+        </Link>
+      }
     >
-      <span className={d.level === 'exceeded' ? 'text-danger' : 'text-ink'}>
+      <span className="text-ink">
         {d.level === 'exceeded'
-          ? `Turnover this year has crossed ${lakh(d.limitCents)} — GST registration is due within 30 days.`
-          : `You've reached ${lakh(d.turnoverCents)} of the ${lakh(d.limitCents)} GST registration limit.`}
+          ? `Turnover this year has crossed ${formatLakh(d.limitCents)}. GST registration is due within 30 days.`
+          : `You've reached ${formatLakh(d.turnoverCents)} of the ${formatLakh(d.limitCents)} GST registration limit.`}
       </span>
-      <Link
-        href="/settings/invoicing"
-        className="text-ink underline-offset-2 hover:underline shrink-0"
-      >
-        Review GST →
-      </Link>
-    </div>
+    </Notice>
   );
 }

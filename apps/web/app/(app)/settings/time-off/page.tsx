@@ -1,262 +1,423 @@
 'use client';
 
-import { Button, Input, Label } from '@udyamflow/ui';
+import type { inferRouterOutputs } from '@trpc/server';
+import type { AppRouter } from '@udyamflow/api';
+import { formatDate, formatDateTime, formatTime } from '@udyamflow/tokens';
+import {
+  Button,
+  buttonVariants,
+  Checkbox,
+  type Column,
+  DataList,
+  Dialog,
+  EmptyState,
+  Field,
+  FormError,
+  Input,
+  Notice,
+  Page,
+  QueryError,
+  Select,
+  SkeletonList,
+  useConfirm,
+  useToast,
+} from '@udyamflow/ui';
+import { CalendarOff, Plus } from 'lucide-react';
 import Link from 'next/link';
-import { useState } from 'react';
-import { useActiveRole } from '@/components/app-shell/use-role';
-import { SETTINGS_PAGE, SettingsHeader } from '@/components/settings/settings-header';
-import { ROW_ACTION_DANGER } from '@/lib/row-action';
+import { useId, useRef, useState } from 'react';
+import { useActiveLocation } from '@/components/app-shell/location-context';
+import { useWorkspace } from '@/components/app-shell/workspace-context';
+import { SettingsPageHeader } from '@/components/settings/settings-nav';
+import { errorMessage } from '@/lib/errors';
 import { ymdInZone } from '@/lib/timezones';
 import { trpc } from '@/lib/trpc/react';
+import { useDialogGuard } from '@/lib/use-unsaved-guard';
 
-const SELECT_CLASS =
-  'w-full text-[13px] bg-surface border border-border rounded-md px-2.5 py-1.5 text-ink';
+type Outputs = inferRouterOutputs<AppRouter>;
+type TimeOff = Outputs['timeOff']['list'][number];
+type Added = Outputs['timeOff']['add'];
 
-function when(start: Date, end: Date, tz: string) {
-  const fmt = (d: Date, withTime: boolean) =>
-    d.toLocaleString([], {
-      timeZone: tz,
-      weekday: 'short',
-      month: 'short',
-      day: 'numeric',
-      ...(withTime ? { hour: '2-digit', minute: '2-digit', hour12: false } : {}),
-    });
-  // Whole days are stored as local midnight → midnight; show them as dates.
-  const midnight = (d: Date) =>
-    d.toLocaleTimeString('en-GB', { timeZone: tz, hour12: false }).startsWith('00:00');
-  if (midnight(start) && midnight(end)) {
-    const last = new Date(end.getTime() - 1);
-    const a = fmt(start, false);
-    const b = fmt(last, false);
-    return a === b ? `${a} · all day` : `${a} – ${b}`;
-  }
-  return `${fmt(start, true)} – ${fmt(end, true)}`;
+function isMidnight(d: Date, tz: string) {
+  return minutesOf(d, tz) === 0;
+}
+function minutesOf(d: Date, tz: string) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(d);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  return get('hour') * 60 + get('minute');
 }
 
-type Conflict = { id: string; customerName: string; slotStart: Date; resourceName: string };
+/** "Sat 6 Dec, all day", "Sat 6 Dec to Mon 8 Dec", "Sat 6 Dec, 1:00 pm to 2:00 pm". */
+function when(t: { startsAt: Date; endsAt: Date; timezone: string }) {
+  const { startsAt: start, endsAt: end, timezone: tz } = t;
+  // Whole days are stored as local midnight to midnight; show them as dates.
+  if (isMidnight(start, tz) && isMidnight(end, tz)) {
+    const a = formatDate(start, tz);
+    const b = formatDate(new Date(end.getTime() - 1), tz);
+    return a === b ? `${a}, all day` : `${a} to ${b}`;
+  }
+  const sameDay = ymdInZone(start, tz) === ymdInZone(end, tz);
+  return sameDay
+    ? `${formatDate(start, tz)}, ${formatTime(start, tz)} to ${formatTime(end, tz)}`
+    : `${formatDateTime(start, tz)} to ${formatDateTime(end, tz)}`;
+}
 
 export default function TimeOffPage() {
+  const { isAdmin } = useWorkspace();
   const utils = trpc.useUtils();
-  const { isAdmin } = useActiveRole();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const loc = useActiveLocation();
   const list = trpc.timeOff.list.useQuery();
-  const resources = trpc.resource.list.useQuery();
-  const locations = trpc.location.list.useQuery();
+  const team = trpc.resource.list.useQuery();
+  const [adding, setAdding] = useState(false);
+  const [result, setResult] = useState<Added | null>(null);
 
-  const [who, setWho] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [partDay, setPartDay] = useState(false);
-  const [startTime, setStartTime] = useState('13:00');
-  const [endTime, setEndTime] = useState('14:00');
-  const [reason, setReason] = useState('');
-  const [conflicts, setConflicts] = useState<Conflict[] | null>(null);
+  const remove = trpc.timeOff.remove.useMutation({
+    onSuccess: async () => {
+      await utils.timeOff.list.invalidate();
+      toast.success('Time off removed');
+    },
+    onError: (err) => toast.error(errorMessage(err, "Couldn't remove the time off.")),
+  });
 
-  // "loc:<id>" = everyone at a location, "res:<id>" = one resource.
-  // Closing a whole location is for owners and admins only.
-  const options = [
-    ...(isAdmin ? (locations.data ?? []) : []).map((l) => ({
-      value: `loc:${l.id}`,
-      label: locations.data!.length > 1 ? `Everyone at ${l.name}` : 'Everyone',
-    })),
-    ...(resources.data ?? []).map((r) => ({ value: `res:${r.id}`, label: r.name })),
+  const multi = loc.locations.length > 1;
+  const rows = (list.data ?? []).filter((t) => !loc.filterId || t.locationId === loc.filterId);
+
+  async function onRemove(t: TimeOff) {
+    const ok = await confirm({
+      title: 'Remove this time off?',
+      body: `${who(t)}, ${when(t)}. Those times can be booked again.`,
+      confirmLabel: 'Remove time off',
+      cancelLabel: 'Keep it',
+      tone: 'danger',
+    });
+    if (ok) remove.mutate({ id: t.id });
+  }
+
+  function who(t: TimeOff) {
+    if (t.resourceName) return t.resourceName;
+    return multi ? `Everyone at ${t.locationName}` : 'Everyone';
+  }
+
+  const columns: Column<TimeOff>[] = [
+    {
+      key: 'who',
+      header: 'Who',
+      cell: (t) => (
+        <span className="block min-w-0">
+          <span className="block font-medium text-ink">{who(t)}</span>
+          {t.reason ? <span className="block text-sm text-ink-mute">{t.reason}</span> : null}
+        </span>
+      ),
+    },
+    {
+      key: 'when',
+      header: 'When',
+      width: '1.4fr',
+      mobileLabel: true,
+      cell: (t) => <span className="tabular-nums">{when(t)}</span>,
+    },
   ];
-  const selected = who || options[0]?.value || '';
-  const today = ymdInZone(new Date(), locations.data?.[0]?.timezone ?? 'UTC');
+
+  const loadError = list.error ?? team.error ?? loc.error;
+
+  return (
+    <Page>
+      <SettingsPageHeader
+        href="/settings/time-off"
+        description="Blocked time disappears from your booking page. Bookings already made stay put; we list them so you can move or cancel them."
+        actions={
+          rows.length ? (
+            <Button onClick={() => setAdding(true)}>
+              <Plus aria-hidden />
+              Block time
+            </Button>
+          ) : undefined
+        }
+      />
+      {result ? <ConflictNotice result={result} onDismiss={() => setResult(null)} /> : null}
+      {loadError ? (
+        <QueryError
+          message={errorMessage(loadError)}
+          retrying={list.isFetching || team.isFetching}
+          onRetry={() => {
+            void list.refetch();
+            void team.refetch();
+            loc.refetch();
+          }}
+        />
+      ) : !list.data || !team.data || loc.isLoading ? (
+        <SkeletonList rows={3} />
+      ) : (
+        <DataList
+          rows={rows}
+          columns={columns}
+          rowKey={(t) => t.id}
+          caption="Time off coming up"
+          actions={(t) =>
+            t.resourceId || isAdmin ? (
+              <Button
+                variant="danger-ghost"
+                size="sm"
+                pending={remove.isPending && remove.variables?.id === t.id}
+                onClick={() => onRemove(t)}
+              >
+                Remove<span className="sr-only"> time off for {who(t)}</span>
+              </Button>
+            ) : null
+          }
+          empty={
+            <EmptyState
+              icon={<CalendarOff />}
+              title="Nothing blocked"
+              body="Add a holiday, a day away or a lunch break, and nobody can book it."
+              action={
+                <Button onClick={() => setAdding(true)}>
+                  <Plus aria-hidden />
+                  Block time
+                </Button>
+              }
+            />
+          }
+        />
+      )}
+      {adding && team.data ? (
+        <BlockTimeDialog
+          team={team.data}
+          onClose={() => setAdding(false)}
+          onAdded={(r) => {
+            setAdding(false);
+            setResult(r);
+          }}
+        />
+      ) : null}
+    </Page>
+  );
+}
+
+function ConflictNotice({ result, onDismiss }: { result: Added; onDismiss: () => void }) {
+  const n = result.conflicts.length;
+  if (n === 0) return null;
+  return (
+    <Notice
+      tone="warning"
+      className="mb-6"
+      title={`${n} ${n === 1 ? 'booking is' : 'bookings are'} still in that time`}
+      action={
+        <span className="flex flex-wrap gap-2">
+          <Link href="/bookings" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+            Open bookings
+          </Link>
+          <Button variant="ghost" size="sm" onClick={onDismiss}>
+            Dismiss
+          </Button>
+        </span>
+      }
+    >
+      <p>Move or cancel them so nobody turns up while you're away:</p>
+      <ul className="mt-1 space-y-0.5">
+        {result.conflicts.map((c) => (
+          <li key={c.id}>
+            {c.customerName} with {c.resourceName}, {formatDateTime(c.slotStart, result.timezone)}
+          </li>
+        ))}
+      </ul>
+    </Notice>
+  );
+}
+
+type Errors = Partial<Record<'endDate' | 'endTime' | 'startDate', string>>;
+
+function BlockTimeDialog({
+  team,
+  onClose,
+  onAdded,
+}: {
+  team: Outputs['resource']['list'];
+  onClose: () => void;
+  onAdded: (r: Added) => void;
+}) {
+  const formId = useId();
+  const { isAdmin } = useWorkspace();
+  const loc = useActiveLocation();
+  const utils = trpc.useUtils();
+  const toast = useToast();
+  const multi = loc.locations.length > 1;
+
+  // "loc:<id>" = everyone at a location, "res:<id>" = one team member.
+  // Closing a whole location is for owners and admins only.
+  const scoped = loc.filterId ? loc.locations.filter((l) => l.id === loc.filterId) : loc.locations;
+  const options = [
+    ...(isAdmin ? scoped : []).map((l) => ({
+      value: `loc:${l.id}`,
+      label: multi ? `Everyone at ${l.name}` : 'Everyone',
+      tz: l.timezone,
+    })),
+    ...team
+      .filter((r) => !loc.filterId || r.locationId === loc.filterId)
+      .map((r) => ({
+        value: `res:${r.id}`,
+        label: r.name,
+        tz: loc.locations.find((l) => l.id === r.locationId)?.timezone ?? 'UTC',
+      })),
+  ];
+
+  const [who, setWho] = useState(options[0]?.value ?? '');
+  const tz = options.find((o) => o.value === who)?.tz ?? loc.location?.timezone ?? 'UTC';
+  const today = ymdInZone(new Date(), tz);
+  const [form, setForm] = useState({
+    startDate: today,
+    endDate: '',
+    partDay: false,
+    startTime: '13:00',
+    endTime: '14:00',
+    reason: '',
+  });
+  const [errors, setErrors] = useState<Errors>({});
+  const endDateRef = useRef<HTMLInputElement>(null);
+  const endTimeRef = useRef<HTMLInputElement>(null);
+  const startDateRef = useRef<HTMLInputElement>(null);
+  const dirty = form.endDate !== '' || form.reason !== '' || form.partDay;
+  const canClose = useDialogGuard(dirty, onClose);
 
   const add = trpc.timeOff.add.useMutation({
     onSuccess: async (res) => {
-      await utils.timeOff.list.invalidate();
-      await utils.booking.invalidate();
-      setConflicts(res.conflicts);
-      setReason('');
+      await Promise.all([utils.timeOff.list.invalidate(), utils.booking.invalidate()]);
+      toast.success('Time blocked');
+      onAdded(res);
     },
   });
-  const remove = trpc.timeOff.remove.useMutation({
-    onSuccess: () => utils.timeOff.list.invalidate(),
-  });
+
+  const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => {
+    setForm((f) => ({ ...f, [k]: v }));
+    setErrors({});
+  };
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
-    const [kind, id] = selected.split(':');
+    const errs: Errors = {};
+    if (form.startDate < today) errs.startDate = "Time off can't start in the past.";
+    if (form.endDate && form.endDate < form.startDate)
+      errs.endDate = 'The last day has to be on or after the first.';
+    if (form.partDay && form.endTime <= form.startTime)
+      errs.endTime = 'Pick an end time after the start time.';
+    setErrors(errs);
+    if (errs.startDate) return startDateRef.current?.focus();
+    if (errs.endDate) return endDateRef.current?.focus();
+    if (errs.endTime) return endTimeRef.current?.focus();
+    const [kind, id] = who.split(':');
     add.mutate({
       locationId: kind === 'loc' ? id : undefined,
       resourceId: kind === 'res' ? id : undefined,
-      startDate: startDate || today,
-      endDate: endDate || undefined,
-      startTime: partDay ? startTime : undefined,
-      endTime: partDay ? endTime : undefined,
-      reason: reason.trim() || undefined,
+      startDate: form.startDate,
+      endDate: form.endDate || undefined,
+      startTime: form.partDay ? form.startTime : undefined,
+      endTime: form.partDay ? form.endTime : undefined,
+      reason: form.reason.trim() || undefined,
     });
   }
 
   return (
-    <div className={SETTINGS_PAGE}>
-      <SettingsHeader section="Time off" title="Time off & holidays">
-        <p>
-          Blocked time disappears from your booking page. Bookings you already have stay put — we'll
-          list them so you can move or cancel them.
-        </p>
-      </SettingsHeader>
-
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-6">
-        <div className="bg-surface border border-border rounded-xl h-fit">
-          <div className="px-5 py-3 border-b border-border text-[10px] uppercase tracking-wider text-ink-soft font-mono">
-            Upcoming
-          </div>
-          {remove.error && (
-            <div role="alert" className="px-5 py-2 text-[12px] text-danger border-b border-border">
-              {remove.error.message}
-            </div>
-          )}
-          {list.isLoading ? (
-            <div className="p-8 text-center text-[13px] text-ink-mute">Loading…</div>
-          ) : list.error ? (
-            <div role="alert" className="p-8 text-center text-[13px] text-danger">
-              {list.error.message}
-            </div>
-          ) : !list.data?.length ? (
-            <div className="p-12 text-center text-[13px] text-ink-mute">
-              Nothing blocked. Add a holiday or a break on the right.
-            </div>
-          ) : (
-            list.data.map((t) => (
-              <div
-                key={t.id}
-                className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 border-t border-border first:border-t-0"
-              >
-                <div className="min-w-0">
-                  <div className="text-[14px] font-medium text-ink">
-                    {t.resourceName ?? `Everyone at ${t.locationName}`}
-                  </div>
-                  <div className="text-[12px] text-ink-mute">
-                    {when(t.startsAt, t.endsAt, t.timezone)}
-                    {t.reason ? ` · ${t.reason}` : ''}
-                  </div>
-                </div>
-                {(t.resourceId || isAdmin) && (
-                  <button
-                    type="button"
-                    className={`text-[12px] ${ROW_ACTION_DANGER}`}
-                    onClick={() => {
-                      if (confirm('Remove this time off? Those times become bookable again.')) {
-                        remove.mutate({ id: t.id });
-                      }
-                    }}
-                    disabled={remove.isPending}
-                  >
-                    Remove
-                  </button>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-
-        <form
-          onSubmit={submit}
-          className="bg-surface border border-border rounded-xl p-5 space-y-3 h-fit"
-        >
-          <div className="text-[11px] uppercase tracking-wider text-ink-soft font-mono">
+    <Dialog
+      open
+      onClose={onClose}
+      canClose={canClose}
+      title="Block time"
+      description="Nobody can book it. Bookings already made in that time stay; we'll list them."
+      footer={
+        <>
+          <Button variant="outline" onClick={() => canClose() && onClose()}>
+            Cancel
+          </Button>
+          <Button type="submit" form={formId} pending={add.isPending} disabled={!who}>
             Block time
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="to-who">Who</Label>
-            <select
-              id="to-who"
-              className={SELECT_CLASS}
-              value={selected}
-              onChange={(e) => setWho(e.target.value)}
-            >
+          </Button>
+        </>
+      }
+    >
+      {options.length === 0 ? (
+        <Notice title="Nobody to block time for yet">
+          Add team members under Team members first, then block their time off here.
+        </Notice>
+      ) : (
+        <form id={formId} noValidate onSubmit={submit} className="space-y-4">
+          <Field label="Who">
+            <Select value={who} onChange={(e) => setWho(e.target.value)}>
               {options.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
                 </option>
               ))}
-            </select>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="to-start">From</Label>
+            </Select>
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="First day" error={errors.startDate} required>
               <Input
-                id="to-start"
+                ref={startDateRef}
                 type="date"
-                value={startDate || today}
-                onChange={(e) => setStartDate(e.target.value)}
+                min={today}
+                value={form.startDate}
+                onChange={(e) => set('startDate', e.target.value || today)}
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="to-end">To (optional)</Label>
+            </Field>
+            <Field
+              label="Last day"
+              optional
+              error={errors.endDate}
+              hint="Leave empty for a single day."
+            >
               <Input
-                id="to-end"
+                ref={endDateRef}
                 type="date"
-                value={endDate}
-                min={startDate || today}
-                onChange={(e) => setEndDate(e.target.value)}
+                min={form.startDate}
+                value={form.endDate}
+                onChange={(e) => set('endDate', e.target.value)}
               />
-            </div>
+            </Field>
           </div>
-          <label className="flex items-center gap-2 text-[12px] text-ink">
-            <input
-              type="checkbox"
-              checked={partDay}
-              onChange={(e) => setPartDay(e.target.checked)}
-            />
-            Only part of the day
-          </label>
-          {partDay && (
-            <div className="grid grid-cols-2 gap-2">
-              <Input
-                type="time"
-                aria-label="Start time"
-                value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
-              />
-              <Input
-                type="time"
-                aria-label="End time"
-                value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
-              />
+          <Checkbox
+            label="Only part of the day"
+            description="For a break or a late start. The same hours on every day in the range."
+            checked={form.partDay}
+            onCheckedChange={(v) => set('partDay', v)}
+          />
+          {form.partDay ? (
+            <div className="grid grid-cols-2 gap-4">
+              <Field label="From">
+                <Input
+                  type="time"
+                  step={300}
+                  value={form.startTime}
+                  onChange={(e) => set('startTime', e.target.value)}
+                />
+              </Field>
+              <Field label="Until" error={errors.endTime}>
+                <Input
+                  ref={endTimeRef}
+                  type="time"
+                  step={300}
+                  value={form.endTime}
+                  onChange={(e) => set('endTime', e.target.value)}
+                />
+              </Field>
             </div>
-          )}
-          <div className="space-y-1.5">
-            <Label htmlFor="to-reason">Reason (optional)</Label>
+          ) : null}
+          <Field label="Reason" optional>
             <Input
-              id="to-reason"
-              placeholder="Diwali, leave, lunch…"
-              value={reason}
+              placeholder="Diwali, leave, lunch"
               maxLength={200}
-              onChange={(e) => setReason(e.target.value)}
+              value={form.reason}
+              onChange={(e) => set('reason', e.target.value)}
             />
-          </div>
-          {add.error && (
-            <div role="alert" className="text-[12px] text-danger">
-              {add.error.message}
-            </div>
-          )}
-          <Button type="submit" size="sm" disabled={!selected || add.isPending}>
-            {add.isPending ? 'Saving…' : 'Block time'}
-          </Button>
-          {conflicts &&
-            (conflicts.length === 0 ? (
-              <div className="text-[12px] text-success">Blocked. No bookings were affected.</div>
-            ) : (
-              <div className="text-[12px] text-ink bg-surface-mute rounded-md p-3 space-y-1">
-                <div className="font-medium">
-                  {conflicts.length} existing booking{conflicts.length > 1 ? 's' : ''} in this time:
-                </div>
-                {conflicts.map((c) => (
-                  <div key={c.id} className="text-ink-mute">
-                    {c.customerName} · {c.resourceName} · {c.slotStart.toLocaleString()}
-                  </div>
-                ))}
-                <Link href="/bookings" className="underline">
-                  Move or cancel them in Bookings
-                </Link>
-              </div>
-            ))}
+          </Field>
+          <FormError>{add.error ? errorMessage(add.error) : null}</FormError>
         </form>
-      </div>
-    </div>
+      )}
+    </Dialog>
   );
 }

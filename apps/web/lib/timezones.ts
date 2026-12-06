@@ -64,17 +64,3 @@ export function addDaysYmd(ymd: string, days: number): string {
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
-
-export function formatTimeInZone(date: Date | string, timeZone: string): string {
-  const d = typeof date === 'string' ? new Date(date) : date;
-  try {
-    return d.toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      timeZone,
-    });
-  } catch {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  }
-}

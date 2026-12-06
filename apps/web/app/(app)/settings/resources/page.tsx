@@ -1,505 +1,409 @@
 'use client';
 
-import { Button, Input, Label } from '@udyamflow/ui';
-import { useEffect, useState } from 'react';
-import { MemberNote, useActiveRole } from '@/components/app-shell/use-role';
-import { ROW_ACTION, ROW_ACTION_DANGER } from '@/lib/row-action';
+import type { inferRouterOutputs } from '@trpc/server';
+import type { AppRouter } from '@udyamflow/api';
+import {
+  Button,
+  type Column,
+  DataList,
+  Dialog,
+  EmptyState,
+  Field,
+  FormError,
+  Input,
+  Notice,
+  Page,
+  QueryError,
+  Select,
+  SkeletonList,
+  useConfirm,
+  useToast,
+} from '@udyamflow/ui';
+import { Clock, Plus, UsersRound } from 'lucide-react';
+import Link from 'next/link';
+import { useId, useRef, useState } from 'react';
+import { useWorkspace } from '@/components/app-shell/workspace-context';
+import { initialsOf } from '@/components/app-shell/workspace-mark';
+import { HoursEditor } from '@/components/schedule/hours-editor';
+import { SettingsPageHeader } from '@/components/settings/settings-nav';
+import { errorMessage } from '@/lib/errors';
 import { trpc } from '@/lib/trpc/react';
+import { useDialogGuard } from '@/lib/use-unsaved-guard';
 
-const SELECT_CLASS =
-  'w-full text-[13px] bg-surface border border-border rounded-md px-2.5 py-1.5 text-ink';
+type Resource = inferRouterOutputs<AppRouter>['resource']['list'][number];
+type Location = inferRouterOutputs<AppRouter>['location']['list'][number];
 
-const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-
-function toHHMM(min: number) {
-  return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
-}
-
-function fromHHMM(s: string): number | null {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(s);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const mm = Number(m[2]);
-  if (h > 24 || mm > 59) return null;
-  return h * 60 + mm;
-}
-
-export default function ResourcesSettingsPage() {
-  const utils = trpc.useUtils();
-  const { isAdmin } = useActiveRole();
-  const resources = trpc.resource.list.useQuery();
-  const locations = trpc.location.list.useQuery();
-
-  const create = trpc.resource.create.useMutation({
-    onSuccess: () => utils.resource.list.invalidate(),
-  });
-  const remove = trpc.resource.remove.useMutation({
-    onSuccess: () => utils.resource.list.invalidate(),
-  });
-
-  // Add form
-  const [name, setName] = useState('');
-  const [title, setTitle] = useState('');
-  const [avatar, setAvatar] = useState('');
-  const [meetingUrl, setMeetingUrl] = useState('');
-  const [locationId, setLocationId] = useState<string>('');
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!locationId && locations.data?.[0]) setLocationId(locations.data[0].id);
-  }, [locations.data, locationId]);
-
-  const [editingHours, setEditingHours] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-
-  async function onCreate() {
-    setError(null);
-    if (name.trim().length < 2) {
-      setError('Name is required');
-      return;
-    }
-    if (!locationId) {
-      setError('Pick a location');
-      return;
-    }
-    if (meetingUrl.trim() && !meetingUrl.trim().startsWith('https://')) {
-      setError('Meeting link must start with https://');
-      return;
-    }
-    await create
-      .mutateAsync({
-        name: name.trim(),
-        title: title.trim() || undefined,
-        avatar: avatar.trim() || undefined,
-        meetingUrl: meetingUrl.trim() || undefined,
-        locationId,
-      })
-      .then(() => {
-        setName('');
-        setTitle('');
-        setAvatar('');
-        setMeetingUrl('');
-      })
-      .catch((e: Error) => setError(e.message));
-  }
-
-  const locById = new Map((locations.data ?? []).map((l) => [l.id, l]));
-
+function Avatar({ r }: { r: Pick<Resource, 'avatar' | 'name'> }) {
   return (
-    <div className="px-4 sm:px-8 lg:px-12 py-8 sm:py-10 max-w-[1280px] mx-auto">
-      <div className="flex justify-between items-end mb-8">
-        <div>
-          <div className="text-[11px] text-ink-soft uppercase tracking-wider mb-2 font-mono">
-            Settings · Resources
-          </div>
-          <h1 className="text-[32px] font-medium tracking-tight text-ink">Staff & resources</h1>
-        </div>
-      </div>
-
-      {!isAdmin && <MemberNote what="add, edit or remove resources and their hours" />}
-
-      <div
-        className={
-          isAdmin ? 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] gap-6' : 'grid gap-6'
-        }
-      >
-        <div className="bg-surface border border-border rounded-xl h-fit">
-          <div className="hidden md:grid grid-cols-[1fr_180px_160px] px-5 py-3 border-b border-border text-[10px] uppercase tracking-wider text-ink-soft font-mono">
-            <div>Resource</div>
-            <div>Location</div>
-            <div>Actions</div>
-          </div>
-          {resources.isLoading ? (
-            <div className="p-8 text-center text-[13px] text-ink-mute">Loading…</div>
-          ) : resources.error ? (
-            <div className="p-8 text-center text-[13px] text-danger">{resources.error.message}</div>
-          ) : resources.data && resources.data.length > 0 ? (
-            resources.data.map((r) => (
-              <div key={r.id} className="border-t border-border first:border-t-0">
-                {editingId === r.id ? (
-                  <EditResourceRow
-                    resource={r}
-                    locations={locations.data ?? []}
-                    onDone={() => setEditingId(null)}
-                  />
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-[1fr_180px_160px] px-5 py-3.5 items-center hover:bg-surface-mute">
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        className="w-7 h-7 grid place-items-center text-[var(--accent-fg)] text-[10px] font-semibold"
-                        style={{ background: 'var(--accent)', borderRadius: 6 }}
-                      >
-                        {r.avatar ?? r.name.slice(0, 2).toUpperCase()}
-                      </div>
-                      <div>
-                        <div className="text-[14px] font-medium text-ink">{r.name}</div>
-                        <div className="text-[12px] text-ink-mute">
-                          {r.title ?? ''}
-                          {r.meetingUrl && (
-                            <span className="font-mono text-ink-soft">
-                              {r.title ? ' · ' : ''}video room set
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="text-[13px] text-ink-mute">
-                      {locById.get(r.locationId)?.name ?? '—'}
-                    </div>
-                    <div className="flex gap-2">
-                      {isAdmin && (
-                        <>
-                          <button
-                            type="button"
-                            className={`text-[12px] ${ROW_ACTION}`}
-                            onClick={() => setEditingHours((curr) => (curr === r.id ? null : r.id))}
-                          >
-                            Hours
-                          </button>
-                          <button
-                            type="button"
-                            className={`text-[12px] ${ROW_ACTION}`}
-                            onClick={() => setEditingId(r.id)}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            className={`text-[12px] ${ROW_ACTION_DANGER}`}
-                            onClick={() => {
-                              if (confirm(`Remove ${r.name}?`)) {
-                                remove.mutate({ id: r.id });
-                              }
-                            }}
-                          >
-                            Remove
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-                {isAdmin && editingHours === r.id && <HoursEditor resourceId={r.id} />}
-              </div>
-            ))
-          ) : (
-            <div className="p-12 text-center text-[13px] text-ink-mute">
-              No resources yet — add your first one on the right.
-            </div>
-          )}
-          {remove.error && (
-            <div className="px-5 py-3 text-[12px] text-danger border-t border-border">
-              {remove.error.message}
-            </div>
-          )}
-        </div>
-
-        {isAdmin && (
-          <div className="bg-surface border border-border rounded-xl p-5 space-y-3 h-fit">
-            <div className="text-[11px] uppercase tracking-wider text-ink-soft font-mono">
-              Add resource
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="rname">Name</Label>
-              <Input
-                id="rname"
-                placeholder="e.g. Dr. Anika Patel"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="rtitle">Title</Label>
-              <Input
-                id="rtitle"
-                placeholder="optional"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="ravatar">Avatar (2–4 letters)</Label>
-              <Input
-                id="ravatar"
-                maxLength={4}
-                placeholder="e.g. AP"
-                value={avatar}
-                onChange={(e) => setAvatar(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="rmeet">Meeting link</Label>
-              <Input
-                id="rmeet"
-                type="url"
-                placeholder="optional · https://meet.google.com/…"
-                value={meetingUrl}
-                onChange={(e) => setMeetingUrl(e.target.value)}
-              />
-              <div className="text-[11px] text-ink-soft">
-                Used for online services. Leave empty to give each online booking its own Jitsi
-                room.
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="rloc">Location</Label>
-              <select
-                id="rloc"
-                className={SELECT_CLASS}
-                value={locationId}
-                onChange={(e) => setLocationId(e.target.value)}
-              >
-                {(locations.data ?? []).map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {error && <div className="text-[12px] text-danger">{error}</div>}
-            <Button onClick={onCreate} disabled={create.isPending} className="w-full">
-              {create.isPending ? 'Adding…' : '+ Add resource'}
-            </Button>
-          </div>
-        )}
-      </div>
-    </div>
+    <span
+      aria-hidden
+      className="grid size-9 shrink-0 place-items-center rounded-full bg-accent text-sm font-semibold text-accent-fg"
+    >
+      {r.avatar || initialsOf(r.name)}
+    </span>
   );
 }
 
-function EditResourceRow({
+export default function TeamMembersPage() {
+  const { isAdmin } = useWorkspace();
+  const utils = trpc.useUtils();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const resources = trpc.resource.list.useQuery();
+  const locations = trpc.location.list.useQuery();
+  const [editing, setEditing] = useState<Resource | 'new' | null>(null);
+  const [hoursFor, setHoursFor] = useState<Resource | null>(null);
+
+  const locById = new Map((locations.data ?? []).map((l) => [l.id, l]));
+  const multiLocation = (locations.data?.length ?? 0) > 1;
+
+  const remove = trpc.resource.remove.useMutation({
+    onSuccess: async (_r, vars) => {
+      await utils.resource.list.invalidate();
+      const name = resources.data?.find((r) => r.id === vars.id)?.name ?? 'Team member';
+      toast.success(`${name} removed`);
+    },
+    onError: (err) => toast.error(errorMessage(err, "Couldn't remove them.")),
+  });
+
+  async function onRemove(r: Resource) {
+    const ok = await confirm({
+      title: `Remove ${r.name}?`,
+      body: 'Nobody can book them any more. Their past bookings are kept. If they have bookings still to come, cancel or move those first.',
+      confirmLabel: `Remove ${r.name}`,
+      cancelLabel: 'Keep them',
+      tone: 'danger',
+    });
+    if (ok) remove.mutate({ id: r.id });
+  }
+
+  const columns: Column<Resource>[] = [
+    {
+      key: 'name',
+      header: 'Name',
+      cell: (r) => (
+        <span className="flex min-w-0 items-center gap-3">
+          <Avatar r={r} />
+          <span className="min-w-0">
+            <span className="block truncate font-medium text-ink">{r.name}</span>
+            <span className="block truncate text-sm text-ink-mute">
+              {[r.title, r.meetingUrl ? 'Own video room' : null].filter(Boolean).join(', ')}
+            </span>
+          </span>
+        </span>
+      ),
+    },
+    ...(multiLocation
+      ? [
+          {
+            key: 'location',
+            header: 'Location',
+            mobileLabel: true,
+            cell: (r: Resource) => locById.get(r.locationId)?.name ?? 'Removed location',
+          },
+        ]
+      : []),
+  ];
+
+  const noLocations = locations.data && locations.data.length === 0;
+
+  return (
+    <Page>
+      <SettingsPageHeader
+        href="/settings/resources"
+        memberNote="add, edit or remove team members, or change their hours"
+        actions={
+          isAdmin && resources.data?.length && !noLocations ? (
+            <Button onClick={() => setEditing('new')}>
+              <Plus aria-hidden />
+              Add team member
+            </Button>
+          ) : undefined
+        }
+      />
+      {noLocations ? (
+        <Notice
+          tone="neutral"
+          title="Add a location first"
+          className="mb-6"
+          action={
+            <Link href="/settings/locations" className="font-medium underline underline-offset-4">
+              Go to Locations
+            </Link>
+          }
+        >
+          Every team member works at a location.
+        </Notice>
+      ) : null}
+      {resources.error || locations.error ? (
+        <QueryError
+          message={errorMessage(resources.error ?? locations.error)}
+          retrying={resources.isFetching || locations.isFetching}
+          onRetry={() => {
+            void resources.refetch();
+            void locations.refetch();
+          }}
+        />
+      ) : !resources.data || !locations.data ? (
+        <SkeletonList rows={3} />
+      ) : (
+        <DataList
+          rows={resources.data}
+          columns={columns}
+          rowKey={(r) => r.id}
+          rowLabel={(r) => r.name}
+          caption="Team members"
+          actions={(r) => (
+            <span className="flex flex-wrap justify-end gap-1">
+              <Button variant="ghost" size="sm" onClick={() => setHoursFor(r)}>
+                <Clock aria-hidden />
+                Hours<span className="sr-only"> for {r.name}</span>
+              </Button>
+              {isAdmin ? (
+                <>
+                  <Button variant="ghost" size="sm" onClick={() => setEditing(r)}>
+                    Edit<span className="sr-only"> {r.name}</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-danger"
+                    pending={remove.isPending && remove.variables?.id === r.id}
+                    onClick={() => onRemove(r)}
+                  >
+                    Remove<span className="sr-only"> {r.name}</span>
+                  </Button>
+                </>
+              ) : null}
+            </span>
+          )}
+          empty={
+            <EmptyState
+              icon={<UsersRound />}
+              title="No team members yet"
+              body="Add the people (or rooms, courts or chairs) customers book. Each gets their own hours and a column on your day view."
+              action={
+                isAdmin && !noLocations ? (
+                  <Button onClick={() => setEditing('new')}>
+                    <Plus aria-hidden />
+                    Add your first team member
+                  </Button>
+                ) : undefined
+              }
+            />
+          }
+        />
+      )}
+
+      {editing && locations.data ? (
+        <ResourceDialog
+          resource={editing === 'new' ? null : editing}
+          locations={locations.data}
+          onClose={() => setEditing(null)}
+          onCreated={(r) => setHoursFor(r)}
+        />
+      ) : null}
+      {hoursFor ? (
+        <HoursDialog
+          resource={hoursFor}
+          location={locById.get(hoursFor.locationId)}
+          canEdit={isAdmin}
+          onClose={() => setHoursFor(null)}
+        />
+      ) : null}
+    </Page>
+  );
+}
+
+function HoursDialog({
+  resource,
+  location,
+  canEdit,
+  onClose,
+}: {
+  resource: Resource;
+  location: Location | undefined;
+  canEdit: boolean;
+  onClose: () => void;
+}) {
+  const [dirty, setDirty] = useState(false);
+  const canClose = useDialogGuard(dirty, onClose, {
+    body: "These hours haven't been saved.",
+  });
+  return (
+    <Dialog
+      open
+      variant="drawer"
+      onClose={onClose}
+      canClose={canClose}
+      title={`${resource.name}'s hours`}
+      description={location ? `At ${location.name}` : undefined}
+    >
+      <HoursEditor
+        resourceId={resource.id}
+        timeZone={location?.timezone ?? 'UTC'}
+        disabled={!canEdit}
+        onDirtyChange={setDirty}
+      />
+    </Dialog>
+  );
+}
+
+const MEETING_HINT =
+  'For online services. Leave empty and each online booking gets its own video room, no account needed.';
+
+function ResourceDialog({
   resource,
   locations,
-  onDone,
+  onClose,
+  onCreated,
 }: {
-  resource: {
-    id: string;
-    name: string;
-    title: string | null;
-    locationId: string;
-    meetingUrl: string | null;
-  };
-  locations: Array<{ id: string; name: string }>;
-  onDone: () => void;
+  resource: Resource | null;
+  locations: Location[];
+  onClose: () => void;
+  onCreated: (r: Resource) => void;
 }) {
+  const formId = useId();
   const utils = trpc.useUtils();
+  const toast = useToast();
+  const initial = {
+    name: resource?.name ?? '',
+    title: resource?.title ?? '',
+    avatar: resource?.avatar ?? '',
+    meetingUrl: resource?.meetingUrl ?? '',
+    locationId: resource?.locationId ?? locations[0]?.id ?? '',
+  };
+  const [form, setForm] = useState(initial);
+  const [errors, setErrors] = useState<{ name?: string; meetingUrl?: string; avatar?: string }>({});
+  const nameRef = useRef<HTMLInputElement>(null);
+  const meetRef = useRef<HTMLInputElement>(null);
+  const dirty = (Object.keys(initial) as (keyof typeof initial)[]).some(
+    (k) => initial[k] !== form[k],
+  );
+  const canClose = useDialogGuard(dirty, onClose);
+
+  const create = trpc.resource.create.useMutation({
+    onSuccess: async (created) => {
+      const list = await utils.resource.list.fetch();
+      await utils.resource.list.invalidate();
+      toast.success(`${form.name.trim()} added. Now set their hours.`);
+      onClose();
+      const row = list.find((r) => r.id === (created as { id?: string })?.id);
+      if (row) onCreated(row);
+    },
+  });
   const update = trpc.resource.update.useMutation({
     onSuccess: async () => {
       await utils.resource.list.invalidate();
-      onDone();
+      toast.success('Team member saved');
+      onClose();
     },
   });
-  const [name, setName] = useState(resource.name);
-  const [title, setTitle] = useState(resource.title ?? '');
-  const [locationId, setLocationId] = useState(resource.locationId);
-  const [meetingUrl, setMeetingUrl] = useState(resource.meetingUrl ?? '');
-  const [error, setError] = useState<string | null>(null);
+  const mutation = resource ? update : create;
 
-  function save() {
-    setError(null);
-    if (name.trim().length < 2) {
-      setError('Name must be at least 2 characters');
-      return;
+  const set = (k: keyof typeof form) => (v: string) => {
+    setForm((f) => ({ ...f, [k]: v }));
+    if (k in errors) setErrors((e) => ({ ...e, [k]: undefined }));
+  };
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const next: typeof errors = {};
+    if (form.name.trim().length < 2) next.name = 'Enter their name, at least 2 letters.';
+    const link = form.meetingUrl.trim();
+    if (link && !/^https:\/\/\S+$/.test(link))
+      next.meetingUrl = 'Paste the full link, starting with https://';
+    setErrors(next);
+    if (next.name) return nameRef.current?.focus();
+    if (next.meetingUrl) return meetRef.current?.focus();
+    const payload = {
+      name: form.name.trim(),
+      title: form.title.trim(),
+      avatar: form.avatar.trim().toUpperCase(),
+      locationId: form.locationId,
+    };
+    if (resource) {
+      // '' clears the link (online bookings then get a generated room).
+      update.mutate({ id: resource.id, ...payload, meetingUrl: link });
+    } else {
+      create.mutate({
+        ...payload,
+        title: payload.title || undefined,
+        avatar: payload.avatar || undefined,
+        meetingUrl: link || undefined,
+      });
     }
-    const link = meetingUrl.trim();
-    if (link && !link.startsWith('https://')) {
-      setError('Meeting link must start with https://');
-      return;
-    }
-    // '' clears the link (online bookings then get a generated Jitsi room).
-    update.mutate({
-      id: resource.id,
-      name: name.trim(),
-      title: title.trim(),
-      locationId,
-      meetingUrl: link,
-    });
   }
 
   return (
-    <div className="px-4 sm:px-5 py-4 bg-surface-mute space-y-3">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="space-y-1.5">
-          <Label htmlFor={`rname-${resource.id}`}>Name</Label>
-          <Input
-            id={`rname-${resource.id}`}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={`rtitle-${resource.id}`}>Title</Label>
-          <Input
-            id={`rtitle-${resource.id}`}
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={`rloc-${resource.id}`}>Location</Label>
-          <select
-            id={`rloc-${resource.id}`}
-            className={SELECT_CLASS}
-            value={locationId}
-            onChange={(e) => setLocationId(e.target.value)}
-          >
-            {locations.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-      <div className="space-y-1.5 max-w-[620px]">
-        <Label htmlFor={`rmeet-${resource.id}`}>Meeting link (online services)</Label>
-        <Input
-          id={`rmeet-${resource.id}`}
-          type="url"
-          placeholder="https://meet.google.com/abc-defg-hij or https://zoom.us/j/…"
-          value={meetingUrl}
-          onChange={(e) => setMeetingUrl(e.target.value)}
-          className="font-mono text-[12px]"
-        />
-        <div className="text-[11px] text-ink-soft">
-          Leave empty to give each online booking its own Jitsi room (no account needed).
-        </div>
-      </div>
-      {(error || update.error) && (
-        <div className="text-[12px] text-danger">{error ?? update.error?.message}</div>
-      )}
-      <div className="flex gap-2">
-        <Button size="sm" onClick={save} disabled={update.isPending}>
-          {update.isPending ? 'Saving…' : 'Save'}
-        </Button>
-        <Button size="sm" variant="outline" onClick={onDone} disabled={update.isPending}>
-          Cancel
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function HoursEditor({ resourceId }: { resourceId: string }) {
-  const utils = trpc.useUtils();
-  const query = trpc.resource.listHours.useQuery({ resourceId });
-  const save = trpc.resource.setHours.useMutation({
-    onSuccess: () => utils.resource.listHours.invalidate({ resourceId }),
-  });
-
-  // Local state — a 7-element array of {enabled, open, close} strings.
-  const [rows, setRows] = useState<Array<{ enabled: boolean; open: string; close: string }>>(
-    Array.from({ length: 7 }, () => ({ enabled: false, open: '09:00', close: '18:00' })),
-  );
-
-  useEffect(() => {
-    if (!query.data) return;
-    setRows((curr) => {
-      const next = curr.map(() => ({ enabled: false, open: '09:00', close: '18:00' }));
-      for (const row of query.data) {
-        next[row.dayOfWeek] = {
-          enabled: true,
-          open: toHHMM(row.openMin),
-          close: toHHMM(row.closeMin),
-        };
+    <Dialog
+      open
+      onClose={onClose}
+      canClose={canClose}
+      title={resource ? `Edit ${resource.name}` : 'Add a team member'}
+      footer={
+        <>
+          <Button variant="outline" onClick={() => canClose() && onClose()}>
+            Cancel
+          </Button>
+          <Button type="submit" form={formId} pending={mutation.isPending}>
+            {resource ? 'Save' : 'Add team member'}
+          </Button>
+        </>
       }
-      return next;
-    });
-  }, [query.data]);
-
-  function onSave() {
-    const hours = rows
-      .map((r, dayOfWeek) => {
-        if (!r.enabled) return null;
-        const o = fromHHMM(r.open);
-        const c = fromHHMM(r.close);
-        if (o === null || c === null || c <= o) return null;
-        return { dayOfWeek, openMin: o, closeMin: c };
-      })
-      .filter((x): x is { dayOfWeek: number; openMin: number; closeMin: number } => x !== null);
-    save.mutate({ resourceId, hours });
-  }
-
-  return (
-    <div className="px-4 sm:px-5 py-4 bg-surface-mute border-t border-border">
-      <div className="text-[10px] uppercase tracking-wider text-ink-soft font-mono mb-3">
-        Weekly hours (location timezone)
-      </div>
-      <div className="grid grid-cols-[40px_72px_minmax(0,1fr)_minmax(0,1fr)] sm:grid-cols-[80px_80px_minmax(0,1fr)_minmax(0,1fr)] gap-2 items-center max-w-[520px]">
-        {DAYS.map((d, i) => {
-          const row = rows[i]!;
-          return (
-            <Row
-              key={d}
-              label={d}
-              row={row}
-              onToggle={() =>
-                setRows((curr) => {
-                  const next = [...curr];
-                  next[i] = { ...next[i]!, enabled: !next[i]!.enabled };
-                  return next;
-                })
-              }
-              onOpen={(v) =>
-                setRows((curr) => {
-                  const next = [...curr];
-                  next[i] = { ...next[i]!, open: v };
-                  return next;
-                })
-              }
-              onClose={(v) =>
-                setRows((curr) => {
-                  const next = [...curr];
-                  next[i] = { ...next[i]!, close: v };
-                  return next;
-                })
-              }
+    >
+      <form id={formId} noValidate onSubmit={submit} className="space-y-4">
+        <div className="flex items-end gap-3">
+          <Avatar r={{ name: form.name || '?', avatar: form.avatar }} />
+          <Field label="Name" error={errors.name} required className="flex-1">
+            <Input
+              ref={nameRef}
+              placeholder="Dr. Anika Patel"
+              value={form.name}
+              onChange={(e) => set('name')(e.target.value)}
             />
-          );
-        })}
-      </div>
-      <div className="mt-4 flex gap-3 items-center">
-        <Button onClick={onSave} disabled={save.isPending} size="sm">
-          {save.isPending ? 'Saving…' : 'Save hours'}
-        </Button>
-        {save.error && <span className="text-[12px] text-danger">{save.error.message}</span>}
-      </div>
-    </div>
-  );
-}
-
-function Row({
-  label,
-  row,
-  onToggle,
-  onOpen,
-  onClose,
-}: {
-  label: string;
-  row: { enabled: boolean; open: string; close: string };
-  onToggle: () => void;
-  onOpen: (v: string) => void;
-  onClose: (v: string) => void;
-}) {
-  return (
-    <>
-      <div className="text-[12px] text-ink-mute font-mono">{label}</div>
-      <label className="flex items-center gap-1.5 text-[12px] text-ink">
-        <input type="checkbox" checked={row.enabled} onChange={onToggle} />
-        <span>{row.enabled ? 'open' : 'closed'}</span>
-      </label>
-      <Input
-        value={row.open}
-        onChange={(e) => onOpen(e.target.value)}
-        disabled={!row.enabled}
-        className="text-[12px] font-mono"
-      />
-      <Input
-        value={row.close}
-        onChange={(e) => onClose(e.target.value)}
-        disabled={!row.enabled}
-        className="text-[12px] font-mono"
-      />
-    </>
+          </Field>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_9rem]">
+          <Field label="Title" optional hint="Shown under their name, like “Physiotherapist”.">
+            <Input value={form.title} onChange={(e) => set('title')(e.target.value)} />
+          </Field>
+          <Field label="Initials" optional hint="Up to 4 letters.">
+            <Input
+              maxLength={4}
+              autoCapitalize="characters"
+              placeholder={initialsOf(form.name || 'A P')}
+              value={form.avatar}
+              onChange={(e) => set('avatar')(e.target.value)}
+            />
+          </Field>
+        </div>
+        {locations.length > 1 || resource ? (
+          <Field
+            label="Location"
+            hint={resource ? 'Moving them keeps their bookings where they were made.' : undefined}
+          >
+            <Select value={form.locationId} onChange={(e) => set('locationId')(e.target.value)}>
+              {locations.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        ) : null}
+        <Field label="Video meeting link" optional error={errors.meetingUrl} hint={MEETING_HINT}>
+          <Input
+            ref={meetRef}
+            type="url"
+            inputMode="url"
+            placeholder="https://meet.google.com/abc-defg-hij"
+            value={form.meetingUrl}
+            onChange={(e) => set('meetingUrl')(e.target.value)}
+          />
+        </Field>
+        <FormError>{mutation.error ? errorMessage(mutation.error) : null}</FormError>
+      </form>
+    </Dialog>
   );
 }

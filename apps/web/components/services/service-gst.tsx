@@ -1,23 +1,15 @@
 'use client';
 
-import { Button, Input, Label } from '@udyamflow/ui';
-import { useState } from 'react';
+import { Field, Input, Select } from '@udyamflow/ui';
 import { trpc } from '@/lib/trpc/react';
 
-// GST controls for the service catalog: SAC code, GST slab, exempt flag.
-// Kept separate from the services page so the page only mounts it.
-//
-// Suggestions are common choices per profession under GST 2.0 (22 Sep
-// 2025) — shown as hints, the tenant (or their CA) confirms.
+// GST fields for a service: SAC code, GST slab, exempt. Suggestions are the
+// common choice per profession under GST 2.0 (22 Sep 2025), shown as a
+// hint; the owner (or their CA) decides.
 
 export type ServiceGst = { sacCode: string; gstRateBps: number; gstExempt: boolean };
 
-const SLABS = [
-  { bps: 0, label: '0%' },
-  { bps: 500, label: '5%' },
-  { bps: 1800, label: '18%' },
-  { bps: 4000, label: '40%' },
-];
+const SLABS = [0, 500, 1800, 4000];
 
 const SUGGESTED: Record<string, ServiceGst & { note: string }> = {
   doctor: {
@@ -48,17 +40,15 @@ const SUGGESTED: Record<string, ServiceGst & { note: string }> = {
     sacCode: '999723',
     gstRateBps: 500,
     gstExempt: false,
-    note: 'Gyms, health clubs and yoga are 5% (without ITC) from 22 Sep 2025.',
+    note: 'Gyms, health clubs and yoga are 5% (without input tax credit) from 22 Sep 2025.',
   },
   sports: {
     sacCode: '999652',
     gstRateBps: 1800,
     gstExempt: false,
-    note: 'Sports facility operation is usually 18%.',
+    note: 'Running a sports facility is usually 18%.',
   },
 };
-
-const selectCls = 'h-10 w-full rounded-md border border-border bg-surface px-3 text-sm text-ink';
 
 export function useSuggestedGst(): (ServiceGst & { note: string }) | null {
   const settings = trpc.tenant.getSettings.useQuery();
@@ -71,34 +61,42 @@ export function defaultServiceGst(s: ServiceGst | null): ServiceGst {
     : { sacCode: '', gstRateBps: 1800, gstExempt: false };
 }
 
+/** "GST exempt", "18% GST", with the SAC code when there is one. */
+export function gstWords(s: { sacCode: string | null; gstRateBps: number; gstExempt: boolean }) {
+  const rate = s.gstExempt ? 'GST exempt' : `${s.gstRateBps / 100}% GST`;
+  return s.sacCode ? `${rate}, SAC ${s.sacCode}` : rate;
+}
+
+/** SAC must be 4–8 digits when given (same rule as the server). */
+export function sacError(sac: string): string | null {
+  const v = sac.trim();
+  if (!v) return null;
+  return /^\d{4,8}$/.test(v) ? null : 'A SAC code is 4 to 8 digits, like 999721.';
+}
+
 export function ServiceGstInputs({
   value,
   onChange,
-  idPrefix = 'sgst',
+  sacErrorText,
 }: {
   value: ServiceGst;
   onChange: (v: ServiceGst) => void;
-  idPrefix?: string;
+  sacErrorText?: string | null;
 }) {
   const hint = useSuggestedGst();
   return (
     <div className="space-y-2">
-      <div className="grid grid-cols-2 gap-3">
-        <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-sac`}>SAC code</Label>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="SAC code" optional error={sacErrorText}>
           <Input
-            id={`${idPrefix}-sac`}
             inputMode="numeric"
-            placeholder={hint?.sacCode ?? '9997xx'}
+            placeholder={hint?.sacCode ?? '999721'}
             value={value.sacCode}
             onChange={(e) => onChange({ ...value, sacCode: e.target.value.replace(/\D/g, '') })}
           />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor={`${idPrefix}-rate`}>GST</Label>
-          <select
-            id={`${idPrefix}-rate`}
-            className={selectCls}
+        </Field>
+        <Field label="GST rate">
+          <Select
             value={value.gstExempt ? 'exempt' : String(value.gstRateBps)}
             onChange={(e) =>
               onChange(
@@ -108,83 +106,23 @@ export function ServiceGstInputs({
               )
             }
           >
-            {SLABS.map((s) => (
-              <option key={s.bps} value={s.bps}>
-                {s.label}
+            {SLABS.map((bps) => (
+              <option key={bps} value={bps}>
+                {bps / 100}%
               </option>
             ))}
             <option value="exempt">Exempt</option>
-          </select>
-        </div>
+          </Select>
+        </Field>
       </div>
-      {hint && (
-        <div className="text-[11px] text-ink-soft">
-          Suggested: SAC {hint.sacCode}, {hint.gstExempt ? 'exempt' : `${hint.gstRateBps / 100}%`}.{' '}
-          {hint.note} Prices include GST.
-        </div>
-      )}
-    </div>
-  );
-}
-
-// Row summary + inline editor for an existing service.
-export function ServiceGstEditor({
-  service,
-}: {
-  service: { id: string; sacCode: string | null; gstRateBps: number; gstExempt: boolean };
-}) {
-  const utils = trpc.useUtils();
-  const update = trpc.service.update.useMutation({
-    onSuccess: () => {
-      utils.service.list.invalidate();
-      setOpen(false);
-    },
-  });
-  const [open, setOpen] = useState(false);
-  const [v, setV] = useState<ServiceGst>({
-    sacCode: service.sacCode ?? '',
-    gstRateBps: service.gstRateBps,
-    gstExempt: service.gstExempt,
-  });
-
-  const summary = `${service.sacCode ? `SAC ${service.sacCode} · ` : ''}${
-    service.gstExempt ? 'GST exempt' : `GST ${service.gstRateBps / 100}%`
-  }`;
-
-  if (!open) {
-    return (
-      <button
-        type="button"
-        className="mt-1 text-[11px] font-mono text-ink-soft hover:text-ink"
-        onClick={() => setOpen(true)}
-      >
-        {summary} · edit
-      </button>
-    );
-  }
-  return (
-    <div className="mt-2 space-y-2 max-w-[360px]">
-      <ServiceGstInputs value={v} onChange={setV} idPrefix={`gst-${service.id}`} />
-      {update.error && <div className="text-[12px] text-danger">{update.error.message}</div>}
-      <div className="flex gap-2">
-        <Button
-          size="sm"
-          disabled={update.isPending}
-          onClick={() =>
-            update.mutate({
-              id: service.id,
-              sacCode: v.sacCode.trim() || null,
-              gstRateBps: v.gstRateBps,
-              gstExempt: v.gstExempt,
-            })
-          }
-        >
-          Save
-        </Button>
-        <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
-          Cancel
-        </Button>
-      </div>
+      <p className="text-xs text-ink-soft">
+        Prices include GST.
+        {hint
+          ? ` Usual for your work: SAC ${hint.sacCode}, ${
+              hint.gstExempt ? 'exempt' : `${hint.gstRateBps / 100}%`
+            }. ${hint.note}`
+          : null}
+      </p>
     </div>
   );
 }

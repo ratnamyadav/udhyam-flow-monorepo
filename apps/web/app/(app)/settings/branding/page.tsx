@@ -1,11 +1,32 @@
 'use client';
 
 import { deriveAccentPalette, type FontId, fontIdFrom, isHexColor } from '@udyamflow/tokens';
-import { Button, Input, Label } from '@udyamflow/ui';
+import {
+  Button,
+  buttonVariants,
+  Card,
+  CardBody,
+  CardHeader,
+  cn,
+  Field,
+  FormError,
+  Input,
+  Label,
+  Page,
+  QueryError,
+  Segmented,
+  Skeleton,
+  Spinner,
+  Textarea,
+  useConfirm,
+  useToast,
+} from '@udyamflow/ui';
+import { ChevronRight, ExternalLink } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useActiveTheme } from '@/components/app-shell/app-shell';
-import { MemberNote, useActiveRole } from '@/components/app-shell/use-role';
+import { useWorkspace } from '@/components/app-shell/workspace-context';
+import { SettingsPageHeader } from '@/components/settings/settings-nav';
 import { BookingPreview, initials, LogoBadge } from '@/components/theme/booking-preview';
 import {
   ColorField,
@@ -25,7 +46,9 @@ import {
   isBookingLayout,
   professionFor,
 } from '@/lib/booking-copy';
+import { errorCode, errorMessage } from '@/lib/errors';
 import { trpc } from '@/lib/trpc/react';
+import { usePageGuard } from '@/lib/use-unsaved-guard';
 
 // Must agree with the presign route's cap (app/api/upload/logo/presign).
 const MAX_LOGO_BYTES = 2 * 1024 * 1024;
@@ -41,14 +64,14 @@ const RADIUS_STOPS = [
 type Density = 'compact' | 'comfortable';
 
 const DENSITIES: { id: Density; label: string; hint: string }[] = [
-  { id: 'compact', label: 'Compact', hint: 'Tighter slots and cards — more fits on screen.' },
-  { id: 'comfortable', label: 'Comfortable', hint: 'Roomier, easier to tap.' },
+  { id: 'compact', label: 'Compact', hint: 'Tighter times and cards, so more fits on screen.' },
+  { id: 'comfortable', label: 'Comfortable', hint: 'Roomier and easier to tap.' },
 ];
 
 const LAYOUT_INFO: Record<BookingLayout, { label: string; hint: string }> = {
   sidebar: { label: 'Sidebar', hint: 'Business and team on the left, times on the right.' },
   stacked: { label: 'Stacked', hint: 'A branded header card with everything below it.' },
-  inline: { label: 'Week view', hint: 'Several days side by side — good for busy calendars.' },
+  inline: { label: 'Week view', hint: 'Several days side by side, good for busy calendars.' },
 };
 
 // Everything the Save button persists. The logo image is saved on upload.
@@ -63,6 +86,7 @@ type Draft = Palette & {
   bookingIntro: string;
 };
 
+// Tenant data defaults (the colours a new workspace starts with), not chrome.
 const DEFAULT_DRAFT: Draft = {
   logoText: '',
   accent: '#0f766e',
@@ -111,17 +135,29 @@ function sameDraft(a: Draft, b: Draft) {
   return (Object.keys(a) as (keyof Draft)[]).every((k) => a[k] === b[k]);
 }
 
+/** A failure we've already put in words for the owner. */
+class UploadError extends Error {}
+
+const PRESIGN_ERRORS: Record<number, string> = {
+  403: 'Only owners and admins can change the logo.',
+  413: 'That image is too large. Use one under 2 MB.',
+  415: 'Use a PNG, JPG or WebP image.',
+  503: 'Logo uploads aren’t available right now. Try again later.',
+};
+
 export default function BrandingSettingsPage() {
   const router = useRouter();
   const utils = trpc.useUtils();
-  const { isAdmin } = useActiveRole();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const { isAdmin } = useWorkspace();
   const activeTheme = useActiveTheme();
   const settingsQuery = trpc.tenant.getSettings.useQuery();
   const locationsQuery = trpc.location.list.useQuery();
   const resourcesQuery = trpc.resource.list.useQuery();
-  const onSaved = () => {
-    utils.tenant.getSettings.invalidate();
-    router.refresh(); // re-renders the (app) layout so the topbar/theme update
+  const onSaved = async () => {
+    await utils.tenant.getSettings.invalidate();
+    router.refresh(); // re-renders the (app) layout so the shell and theme update
   };
   const updateSettings = trpc.tenant.updateSettings.useMutation({ onSuccess: onSaved });
   // Logo upload/remove save immediately and independently of the draft.
@@ -134,15 +170,19 @@ export default function BrandingSettingsPage() {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [justSaved, setJustSaved] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [previewWidth, setPreviewWidth] = useState<'desktop' | 'mobile'>('desktop');
+  const advancedRef = useRef<HTMLDetailsElement>(null);
 
   const dirty = baseline !== null && !sameDraft(draft, baseline);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  usePageGuard(dirty, {
+    title: 'Leave without saving your branding?',
+    body: 'Your branding changes haven’t been saved, so customers won’t see them.',
+  });
 
-  // Hydrate from the server — but never over unsaved edits. getSettings is
+  // Hydrate from the server, but never over unsaved edits. getSettings is
   // refetched after logo uploads (and by other pages' mutations); without the
   // dirty guard every refetch silently wiped whatever the user was typing.
   useEffect(() => {
@@ -154,39 +194,13 @@ export default function BrandingSettingsPage() {
     setLogoUrl(data?.logoUrl ?? null);
   }, [settingsQuery.data]);
 
-  // Warn before losing unsaved edits: tab close/reload, and in-app links
-  // (Next's client-side navigation never fires beforeunload).
-  useEffect(() => {
-    if (!dirty) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    const onClick = (e: MouseEvent) => {
-      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
-      const a = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
-      if (!a || a.target === '_blank' || a.origin !== window.location.origin) return;
-      if (a.pathname === window.location.pathname) return;
-      if (!window.confirm('You have unsaved branding changes. Leave without saving?')) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    document.addEventListener('click', onClick, true);
-    return () => {
-      window.removeEventListener('beforeunload', onBeforeUnload);
-      document.removeEventListener('click', onClick, true);
-    };
-  }, [dirty]);
-
   function set<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((d) => ({ ...d, [key]: value }));
-    setJustSaved(false);
+    setFormError(null);
   }
   function patch(p: Partial<Draft>) {
     setDraft((d) => ({ ...d, ...p }));
-    setJustSaved(false);
+    setFormError(null);
   }
 
   const orgName = activeTheme?.name ?? 'Your business';
@@ -200,10 +214,12 @@ export default function BrandingSettingsPage() {
   const headlinePlaceholder = defaultHeadline(profession, firstResource?.name);
   const introPlaceholder = defaultIntro(profession, firstResource?.title);
 
-  const paletteValid = [draft.accent, draft.accentSoft, draft.accentInk].every(isHexColor);
   const derived = isHexColor(draft.accent) ? deriveAccentPalette(draft.accent) : null;
   const usingDerived =
     !!derived && derived.accentSoft === draft.accentSoft && derived.accentInk === draft.accentInk;
+  const badgeAccent = isHexColor(draft.accent)
+    ? draft.accent
+    : (baseline?.accent ?? DEFAULT_DRAFT.accent);
 
   async function onUploadLogo(rawFile: File) {
     setUploadError(null);
@@ -213,10 +229,12 @@ export default function BrandingSettingsPage() {
     }
     setUploading(true);
     try {
-      // Client-side resize first — keeps storage + CDN egress tiny.
+      // Client-side resize first: keeps storage and CDN egress tiny.
       const { resizeImageForUpload } = await import('@/lib/resize-image');
       const file = await resizeImageForUpload(rawFile);
-      if (file.size > MAX_LOGO_BYTES) throw new Error('Image is larger than 2 MB after resizing.');
+      if (file.size > MAX_LOGO_BYTES) {
+        throw new UploadError('That image is too large. Use one under 2 MB.');
+      }
 
       // Step 1: ask the server for a presigned PUT URL.
       const presignRes = await fetch('/api/upload/logo/presign', {
@@ -224,14 +242,15 @@ export default function BrandingSettingsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ contentType: file.type, sizeBytes: file.size }),
       });
-      const presign = (await presignRes.json()) as {
+      const presign = (await presignRes.json().catch(() => ({}))) as {
         uploadUrl?: string;
         publicUrl?: string;
         headers?: Record<string, string>;
-        error?: string;
       };
       if (!presignRes.ok || !presign.uploadUrl || !presign.publicUrl) {
-        throw new Error(presign.error ?? 'Could not prepare upload');
+        throw new UploadError(
+          PRESIGN_ERRORS[presignRes.status] ?? "Couldn't upload the logo. Try again.",
+        );
       }
 
       // Step 2: upload directly to object storage.
@@ -240,34 +259,59 @@ export default function BrandingSettingsPage() {
         headers: presign.headers,
         body: file,
       });
-      if (!putRes.ok) throw new Error(`Upload to storage failed (${putRes.status})`);
+      if (!putRes.ok) throw new UploadError("Couldn't upload the logo. Try again.");
 
       // Step 3: persist the public URL on the tenant.
       setLogoUrl(presign.publicUrl);
       await updateLogo.mutateAsync({ logoUrl: presign.publicUrl });
+      toast.success('Logo uploaded');
     } catch (e) {
-      setUploadError(e instanceof Error ? e.message : 'Upload failed');
+      // Our own worded failures and server errors pass through; anything
+      // else (image resizing, the storage host) gets a plain sentence.
+      const fallback = "Couldn't upload the logo. Try again.";
+      setUploadError(
+        e instanceof UploadError || errorCode(e) ? errorMessage(e, fallback) : fallback,
+      );
     } finally {
       setUploading(false);
     }
   }
 
   async function onRemoveLogo() {
+    const ok = await confirm({
+      title: 'Remove your logo?',
+      body: 'Your booking page shows your fallback letters instead. You can upload a logo again any time.',
+      confirmLabel: 'Remove logo',
+      cancelLabel: 'Keep logo',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setUploadError(null);
     const previous = logoUrl;
     setLogoUrl(null);
     try {
       await updateLogo.mutateAsync({ logoUrl: null });
+      toast.success('Logo removed');
     } catch (e) {
       setLogoUrl(previous);
-      setUploadError(e instanceof Error ? e.message : 'Could not remove logo');
+      setUploadError(errorMessage(e, "Couldn't remove the logo. Try again."));
     }
   }
 
-  async function onSave() {
+  async function onSave(e: React.FormEvent) {
+    e.preventDefault();
     setFormError(null);
-    if (!paletteValid) {
-      setFormError('Fix the highlighted color — colors must be hex values like #0f766e.');
+    const invalid = (
+      [
+        ['accent', draft.accent],
+        ['accent-soft', draft.accentSoft],
+        ['accent-ink', draft.accentInk],
+      ] as const
+    ).find(([, v]) => !isHexColor(v));
+    if (invalid) {
+      setFormError('Fix the highlighted colour. Colours are 6-digit hex values like #0f766e.');
+      if (invalid[0] !== 'accent' && advancedRef.current) advancedRef.current.open = true;
+      document.getElementById(invalid[0])?.focus();
       return;
     }
     const snapshot = draft;
@@ -286,474 +330,442 @@ export default function BrandingSettingsPage() {
         bookingIntro: snapshot.bookingIntro.trim() || null,
       });
     } catch {
-      // Shown via updateSettings.error below.
+      // Shown via updateSettings.error in the save bar.
       return;
     }
     setBaseline(snapshot);
-    setJustSaved(true);
-    setTimeout(() => setJustSaved(false), 2000);
+    toast.success('Branding saved');
   }
 
-  function onDiscard() {
+  async function onDiscard() {
     if (!baseline) return;
+    const ok = await confirm({
+      title: 'Discard your changes?',
+      body: 'Your branding goes back to what customers see now.',
+      confirmLabel: 'Discard changes',
+      cancelLabel: 'Keep editing',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setDraft(baseline);
     setFormError(null);
     updateSettings.reset();
   }
 
-  const loading = settingsQuery.isLoading;
-
-  return (
-    <div className="px-4 sm:px-8 lg:px-12 py-8 sm:py-10 max-w-[1280px] mx-auto">
-      <div className="mb-8 flex items-end justify-between gap-6">
-        <div>
-          <div className="text-[11px] text-ink-soft uppercase tracking-wider mb-2 font-mono">
-            Settings · Branding
-          </div>
-          <h1 className="text-[32px] font-medium tracking-tight text-ink">Brand customization</h1>
-          <p className="text-[14px] text-ink-mute mt-2 max-w-[640px]">
-            Your logo, colors, fonts and booking-page wording. Changes preview live on the right and
-            go out to customers when you save.
-          </p>
-        </div>
+  const preview = (
+    <div className="min-w-0 xl:sticky xl:top-6">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-display text-lg font-semibold text-ink">Preview</h2>
+        <Segmented
+          label="Preview width"
+          value={previewWidth}
+          onChange={setPreviewWidth}
+          options={[
+            { value: 'desktop', label: 'Computer' },
+            { value: 'mobile', label: 'Phone' },
+          ]}
+        />
       </div>
-
-      {!isAdmin && <MemberNote what="change branding" />}
-      {settingsQuery.error && (
-        <div className="mb-6 text-[13px] text-danger">
-          Couldn't load your branding settings: {settingsQuery.error.message}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 xl:grid-cols-[440px_minmax(0,1fr)] gap-6 lg:gap-6 lg:gap-10 items-start">
-        {/* The fieldset disables every control for members, who can't save. */}
-        <fieldset disabled={!isAdmin || loading} className="min-w-0">
-          <legend className="sr-only">Brand settings</legend>
-          <div className="space-y-9">
-            <Section title="Logo" id="logo">
-              {/* biome-ignore lint/a11y/noStaticElementInteractions: drop zone is a mouse shortcut; the Upload button below is the accessible path */}
-              <div
-                onDragOver={(e) => {
-                  if (!isAdmin || uploading) return;
-                  e.preventDefault();
-                  setDragOver(true);
-                }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragOver(false);
-                  if (!isAdmin || uploading) return;
-                  const file = e.dataTransfer.files?.[0];
-                  if (file) onUploadLogo(file);
-                }}
-                className="flex items-center gap-4 p-3 rounded-lg border border-dashed transition-colors"
-                style={{
-                  borderColor: dragOver ? 'var(--color-ink)' : 'var(--color-border-strong)',
-                  background: dragOver ? 'var(--color-surface-mute)' : 'var(--color-surface)',
-                }}
-              >
-                <LogoBadge
-                  size={56}
-                  logoUrl={logoUrl}
-                  text={draft.logoText || initials(orgName)}
-                  accent={isHexColor(draft.accent) ? draft.accent : '#1a1815'}
-                  radius={draft.radius}
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <label className="text-[12px] px-3 py-1.5 rounded-md border border-border bg-surface text-ink cursor-pointer hover:bg-surface-mute has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ink">
-                      {uploading ? 'Uploading…' : logoUrl ? 'Replace image' : 'Upload image'}
-                      <input
-                        type="file"
-                        accept={LOGO_TYPES.join(',')}
-                        disabled={uploading}
-                        className="sr-only"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) onUploadLogo(file);
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-                    {logoUrl && (
-                      <button
-                        type="button"
-                        className="text-[12px] text-ink-mute hover:text-danger disabled:opacity-50"
-                        onClick={onRemoveLogo}
-                        disabled={uploading || updateLogo.isPending}
-                      >
-                        Remove
-                      </button>
-                    )}
-                  </div>
-                  <div className="mt-1.5 text-[11px] text-ink-soft">
-                    Or drop an image here. PNG, JPG or WebP, max 2 MB — square works best. Saved as
-                    soon as it uploads.
-                  </div>
-                </div>
-              </div>
-              {uploadError && (
-                <div role="alert" className="text-[12px] text-danger">
-                  {uploadError}
-                </div>
-              )}
-              <div className="space-y-1.5 pt-1">
-                <Label htmlFor="logo-text">Fallback text</Label>
-                <Input
-                  id="logo-text"
-                  maxLength={4}
-                  value={draft.logoText}
-                  onChange={(e) => set('logoText', e.target.value.toUpperCase())}
-                  placeholder={initials(orgName)}
-                  aria-describedby="logo-text-help"
-                />
-                <div id="logo-text-help" className="text-[11px] text-ink-soft">
-                  2–4 characters shown in a colored badge{' '}
-                  {logoUrl ? 'if the image ever fails to load.' : 'until you upload an image.'}
-                </div>
-              </div>
-            </Section>
-
-            <Section title="Colors" id="colors">
-              <PresetSwatches
-                accent={draft.accent}
-                onPick={(p) =>
-                  patch({ accent: p.accent, accentSoft: p.accentSoft, accentInk: p.accentInk })
-                }
-              />
-              <div className="space-y-1.5 pt-1">
-                <Label htmlFor="accent">Custom accent</Label>
-                <ColorField
-                  id="accent"
-                  label="Accent"
-                  value={draft.accent}
-                  onChange={(hex) => patch(paletteFromAccent(hex))}
-                />
-                <div className="text-[11px] text-ink-soft">
-                  Buttons, selected times and highlights. A matching tint and text shade are derived
-                  automatically.
-                </div>
-              </div>
-              <details className="group rounded-md border border-border bg-surface px-3 py-2">
-                <summary className="cursor-pointer text-[12px] text-ink select-none list-none flex items-center justify-between">
-                  <span>Advanced: tint &amp; text shade</span>
-                  <span className="text-ink-soft text-[11px]">
-                    {usingDerived ? 'Auto' : 'Custom'}{' '}
-                    <span
-                      aria-hidden
-                      className="inline-block transition-transform group-open:rotate-90"
-                    >
-                      ›
-                    </span>
-                  </span>
-                </summary>
-                <div className="mt-3 space-y-3 pb-1">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="accent-soft">Tint (backgrounds)</Label>
-                    <ColorField
-                      id="accent-soft"
-                      label="Tint"
-                      value={draft.accentSoft}
-                      onChange={(hex) => set('accentSoft', hex)}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="accent-ink">Text shade (text on the tint)</Label>
-                    <ColorField
-                      id="accent-ink"
-                      label="Text shade"
-                      value={draft.accentInk}
-                      onChange={(hex) => set('accentInk', hex)}
-                    />
-                  </div>
-                  {derived && !usingDerived && (
-                    <button
-                      type="button"
-                      className="text-[12px] text-ink-mute underline underline-offset-2 hover:text-ink"
-                      onClick={() => patch(derived)}
-                    >
-                      Reset to colors derived from the accent
-                    </button>
-                  )}
-                </div>
-              </details>
-              <PaletteWarnings palette={draft} />
-            </Section>
-
-            <Section title="Fonts" id="fonts">
-              <div className="space-y-2">
-                <div className="text-[12px] text-ink">Headings</div>
-                <FontPicker
-                  label="Heading font"
-                  value={draft.fontDisplay}
-                  onChange={(id) => set('fontDisplay', id)}
-                />
-              </div>
-              <div className="space-y-2 pt-2">
-                <div className="text-[12px] text-ink">Body text</div>
-                <FontPicker
-                  label="Body text font"
-                  value={draft.fontUi}
-                  onChange={(id) => set('fontUi', id)}
-                />
-              </div>
-            </Section>
-
-            <Section title="Shape & spacing" id="shape">
-              <div className="space-y-1.5">
-                <Label htmlFor="radius">Corner radius</Label>
-                <div className="flex items-center gap-3">
-                  <input
-                    id="radius"
-                    type="range"
-                    min={0}
-                    max={RADIUS_MAX}
-                    value={draft.radius}
-                    aria-valuetext={`${draft.radius} pixels`}
-                    onChange={(e) => set('radius', Number(e.target.value))}
-                    className="flex-1 accent-ink"
-                  />
-                  <span className="text-[13px] font-mono text-ink-mute w-10 tabular-nums text-right">
-                    {draft.radius}px
-                  </span>
-                </div>
-                <fieldset aria-label="Radius presets" className="min-w-0 flex gap-1.5">
-                  {RADIUS_STOPS.map((r) => (
-                    <ChoiceButton
-                      key={r.value}
-                      on={draft.radius === r.value}
-                      onClick={() => set('radius', r.value)}
-                      ariaLabel={`${r.label} corners (${r.value}px)`}
-                    >
-                      <span
-                        aria-hidden
-                        className="inline-block w-3 h-3 border-t-2 border-l-2 border-ink-mute mr-1.5 align-[-1px]"
-                        style={{ borderTopLeftRadius: r.value / 2 }}
-                      />
-                      {r.label}
-                    </ChoiceButton>
-                  ))}
-                </fieldset>
-              </div>
-              <div className="space-y-1.5 pt-2">
-                <div className="text-[12px] text-ink">Density</div>
-                <fieldset aria-label="Density" className="min-w-0 grid grid-cols-2 gap-2">
-                  {DENSITIES.map((d) => (
-                    <ChoiceButton
-                      key={d.id}
-                      on={draft.density === d.id}
-                      onClick={() => set('density', d.id)}
-                      block
-                    >
-                      <div className="text-[12px] font-medium text-ink">{d.label}</div>
-                      <div className="text-[11px] text-ink-mute font-normal mt-0.5">{d.hint}</div>
-                    </ChoiceButton>
-                  ))}
-                </fieldset>
-              </div>
-            </Section>
-
-            <Section title="Booking page" id="booking-page">
-              <div className="space-y-1.5">
-                <div className="text-[12px] text-ink">Default layout</div>
-                <fieldset aria-label="Default layout" className="min-w-0 grid grid-cols-3 gap-2">
-                  {BOOKING_LAYOUTS.map((l) => (
-                    <ChoiceButton
-                      key={l}
-                      on={draft.bookingLayout === l}
-                      onClick={() => set('bookingLayout', l)}
-                      block
-                    >
-                      <LayoutSchematic layout={l} />
-                      <div className="text-[12px] font-medium text-ink mt-2">
-                        {LAYOUT_INFO[l].label}
-                      </div>
-                      <div className="text-[11px] text-ink-mute font-normal mt-0.5 leading-snug">
-                        {LAYOUT_INFO[l].hint}
-                      </div>
-                    </ChoiceButton>
-                  ))}
-                </fieldset>
-              </div>
-              <div className="space-y-1.5 pt-2">
-                <div className="flex justify-between items-baseline">
-                  <Label htmlFor="booking-headline">Headline</Label>
-                  <Counter value={draft.bookingHeadline} max={HEADLINE_MAX} />
-                </div>
-                <Input
-                  id="booking-headline"
-                  maxLength={HEADLINE_MAX}
-                  value={draft.bookingHeadline}
-                  onChange={(e) => set('bookingHeadline', e.target.value)}
-                  placeholder={headlinePlaceholder}
-                  aria-describedby="booking-copy-help"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <div className="flex justify-between items-baseline">
-                  <Label htmlFor="booking-intro">Intro</Label>
-                  <Counter value={draft.bookingIntro} max={INTRO_MAX} />
-                </div>
-                <textarea
-                  id="booking-intro"
-                  maxLength={INTRO_MAX}
-                  rows={4}
-                  value={draft.bookingIntro}
-                  onChange={(e) => set('bookingIntro', e.target.value)}
-                  placeholder={introPlaceholder}
-                  aria-describedby="booking-copy-help"
-                  className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink leading-relaxed placeholder:text-ink-soft focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-mute disabled:cursor-not-allowed disabled:opacity-50 resize-y"
-                />
-                <div id="booking-copy-help" className="text-[11px] text-ink-soft">
-                  Leave blank to use the default wording. Plain text; line breaks are kept.
-                </div>
-              </div>
-            </Section>
-
-            {/* Sticky save bar */}
-            <div className="sticky bottom-0 z-10 -mx-3 px-3 py-3 bg-bg/95 backdrop-blur border-t border-border">
-              {isAdmin ? (
-                <div className="flex items-center gap-3">
-                  <div className="flex-1 text-[12px]" aria-live="polite">
-                    {updateSettings.isPending ? (
-                      <span className="text-ink-mute">Saving…</span>
-                    ) : dirty ? (
-                      <span className="text-ink font-medium">
-                        <span
-                          aria-hidden
-                          className="inline-block w-1.5 h-1.5 rounded-full bg-highlight mr-1.5 align-middle"
-                        />
-                        Unsaved changes
-                      </span>
-                    ) : justSaved ? (
-                      <span className="text-success">Saved ✓</span>
-                    ) : (
-                      <span className="text-ink-soft">All changes saved</span>
-                    )}
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={onDiscard}
-                    disabled={!dirty || updateSettings.isPending}
-                  >
-                    Discard
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={onSave}
-                    disabled={!dirty || !paletteValid || updateSettings.isPending}
-                  >
-                    {updateSettings.isPending ? 'Saving…' : 'Save changes'}
-                  </Button>
-                </div>
-              ) : (
-                <div className="text-[12px] text-ink-soft">
-                  Only owners and admins can change branding.
-                </div>
-              )}
-              {(formError || updateSettings.error) && (
-                <div role="alert" className="mt-2 text-[12px] text-danger">
-                  {formError ?? updateSettings.error?.message}
-                </div>
-              )}
-              {!paletteValid && !formError && (
-                <div className="mt-2 text-[12px] text-danger">
-                  Fix the highlighted color to save.
-                </div>
-              )}
-            </div>
-          </div>
-        </fieldset>
-
-        <div className="sticky top-6">
-          <div className="flex items-center justify-between mb-3 gap-3">
-            <div className="text-[10px] uppercase tracking-wider text-ink-soft font-mono">
-              Live preview · {LAYOUT_INFO[draft.bookingLayout].label.toLowerCase()} ·{' '}
-              {draft.density}
-            </div>
-            <div className="flex items-center gap-3">
-              <fieldset
-                aria-label="Preview width"
-                className="min-w-0 flex p-0.5 rounded-md border border-border bg-surface"
-              >
-                {(['desktop', 'mobile'] as const).map((w) => (
-                  <button
-                    key={w}
-                    type="button"
-                    aria-pressed={previewWidth === w}
-                    onClick={() => setPreviewWidth(w)}
-                    className="px-2.5 py-1 text-[12px] rounded capitalize focus-visible:outline-2 focus-visible:outline-ink"
-                    style={{
-                      background: previewWidth === w ? 'var(--color-surface-mute)' : 'transparent',
-                      color: previewWidth === w ? 'var(--color-ink)' : 'var(--color-ink-mute)',
-                      fontWeight: previewWidth === w ? 500 : 400,
-                    }}
-                  >
-                    {w}
-                  </button>
-                ))}
-              </fieldset>
-              {slug && (
-                <a
-                  href={`/book/${slug}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[12px] text-ink hover:underline underline-offset-2 whitespace-nowrap"
-                  title={dirty ? 'Shows your saved settings — save first to see these edits.' : ''}
-                >
-                  Open booking page ↗<span className="sr-only"> (opens in a new tab)</span>
-                </a>
-              )}
-            </div>
-          </div>
-          <BookingPreview
-            draft={draft}
-            fallback={baseline ?? DEFAULT_DRAFT}
-            logoUrl={logoUrl}
-            orgName={orgName}
-            locationName={firstLocation?.name ?? null}
-            resources={(resourcesQuery.data ?? []).slice(0, 3).map((r) => ({
-              name: r.name,
-              title: r.title,
-            }))}
-            headline={draft.bookingHeadline.trim() || headlinePlaceholder}
-            intro={draft.bookingIntro.trim() || introPlaceholder}
-            customHeadline={!!draft.bookingHeadline.trim()}
-            customIntro={!!draft.bookingIntro.trim()}
-            profession={profession}
-            mobile={previewWidth === 'mobile'}
-          />
-          {dirty && slug && (
-            <div className="mt-2 text-[11px] text-ink-soft">
-              The public booking page shows your saved settings — save to publish these edits.
-            </div>
-          )}
-        </div>
-      </div>
+      <BookingPreview
+        draft={draft}
+        fallback={baseline ?? DEFAULT_DRAFT}
+        logoUrl={logoUrl}
+        orgName={orgName}
+        locationName={firstLocation?.name ?? null}
+        resources={(resourcesQuery.data ?? []).slice(0, 3).map((r) => ({
+          name: r.name,
+          title: r.title,
+        }))}
+        headline={draft.bookingHeadline.trim() || headlinePlaceholder}
+        intro={draft.bookingIntro.trim() || introPlaceholder}
+        customHeadline={!!draft.bookingHeadline.trim()}
+        customIntro={!!draft.bookingIntro.trim()}
+        profession={profession}
+        mobile={previewWidth === 'mobile'}
+      />
+      {dirty && slug ? (
+        <p className="mt-2 text-sm text-ink-soft">
+          Your booking page shows your saved branding. Save to publish these changes.
+        </p>
+      ) : null}
     </div>
   );
-}
 
-function Section({
-  title,
-  id,
-  children,
-}: {
-  title: string;
-  id: string;
-  children: React.ReactNode;
-}) {
   return (
-    <section aria-labelledby={`section-${id}`} className="space-y-3">
-      <h2
-        id={`section-${id}`}
-        className="text-xs font-medium text-ink-mute uppercase tracking-wider"
-      >
-        {title}
-      </h2>
-      {children}
-    </section>
+    <Page>
+      <SettingsPageHeader
+        href="/settings/branding"
+        description="Your logo, colours, fonts and the words on your booking page. Changes show in the preview straight away and reach customers when you save."
+        memberNote="change branding"
+        actions={
+          slug ? (
+            <a
+              href={`/book/${slug}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={buttonVariants({ variant: 'outline' })}
+            >
+              <ExternalLink aria-hidden />
+              Open booking page
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+          ) : undefined
+        }
+      />
+
+      {settingsQuery.error ? (
+        <QueryError
+          message={errorMessage(settingsQuery.error)}
+          retrying={settingsQuery.isFetching}
+          onRetry={() => void settingsQuery.refetch()}
+        />
+      ) : !baseline ? (
+        <div
+          role="status"
+          aria-label="Loading"
+          className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[440px_minmax(0,1fr)]"
+        >
+          <div className="space-y-6">
+            <Skeleton className="h-40 w-full" />
+            <Skeleton className="h-64 w-full" />
+            <Skeleton className="h-40 w-full" />
+          </div>
+          <Skeleton className="h-[480px] w-full" />
+        </div>
+      ) : !isAdmin ? (
+        // Members see what customers see, without the controls.
+        preview
+      ) : (
+        <div className="grid grid-cols-1 items-start gap-6 lg:gap-10 xl:grid-cols-[440px_minmax(0,1fr)]">
+          <form noValidate onSubmit={onSave} className="min-w-0 space-y-6">
+            <Card>
+              <CardHeader
+                title="Logo"
+                description="Saved as soon as it uploads. Square images work best."
+              />
+              <CardBody className="space-y-4">
+                {/* biome-ignore lint/a11y/noStaticElementInteractions: drop zone is a mouse shortcut; the Upload button is the accessible path */}
+                <div
+                  onDragOver={(e) => {
+                    if (uploading) return;
+                    e.preventDefault();
+                    setDragOver(true);
+                  }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOver(false);
+                    if (uploading) return;
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) void onUploadLogo(file);
+                  }}
+                  className={cn(
+                    'flex flex-wrap items-center gap-4 rounded-[var(--radius-control)] border border-dashed p-3 transition-colors',
+                    dragOver ? 'border-ink bg-surface-mute' : 'border-border-strong bg-surface',
+                  )}
+                >
+                  <LogoBadge
+                    size={56}
+                    logoUrl={logoUrl}
+                    text={draft.logoText || initials(orgName)}
+                    accent={badgeAccent}
+                    radius={draft.radius}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        className={cn(
+                          buttonVariants({ variant: 'outline' }),
+                          'cursor-pointer has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ink',
+                        )}
+                      >
+                        {uploading ? <Spinner /> : null}
+                        {logoUrl ? 'Replace image' : 'Upload image'}
+                        <input
+                          type="file"
+                          accept={LOGO_TYPES.join(',')}
+                          disabled={uploading}
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void onUploadLogo(file);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      {logoUrl ? (
+                        <Button
+                          variant="danger-ghost"
+                          onClick={() => void onRemoveLogo()}
+                          disabled={uploading}
+                          pending={updateLogo.isPending && updateLogo.variables?.logoUrl === null}
+                        >
+                          Remove logo
+                        </Button>
+                      ) : null}
+                    </div>
+                    <p className="mt-1.5 text-sm text-ink-soft">
+                      Or drop an image here. PNG, JPG or WebP, up to 2 MB.
+                    </p>
+                  </div>
+                </div>
+                {uploadError ? (
+                  <p role="alert" className="text-sm font-medium text-danger">
+                    {uploadError}
+                  </p>
+                ) : null}
+                <Field
+                  label="Fallback letters"
+                  optional
+                  hint={`Up to 4 letters shown in a coloured badge ${
+                    logoUrl ? 'if the image ever fails to load.' : 'until you upload an image.'
+                  }`}
+                >
+                  <Input
+                    maxLength={4}
+                    value={draft.logoText}
+                    onChange={(e) => set('logoText', e.target.value.toUpperCase())}
+                    placeholder={initials(orgName)}
+                  />
+                </Field>
+              </CardBody>
+            </Card>
+
+            <Card>
+              <CardHeader title="Colours" />
+              <CardBody className="space-y-4">
+                <PresetSwatches
+                  accent={draft.accent}
+                  onPick={(p) =>
+                    patch({ accent: p.accent, accentSoft: p.accentSoft, accentInk: p.accentInk })
+                  }
+                />
+                <div className="space-y-1.5">
+                  <Label htmlFor="accent">Your own colour</Label>
+                  <ColorField
+                    id="accent"
+                    label="Your own colour"
+                    value={draft.accent}
+                    onChange={(hex) => patch(paletteFromAccent(hex))}
+                  />
+                  <p className="text-sm text-ink-soft">
+                    Buttons, selected times and highlights. A matching tint and text shade are made
+                    from it automatically.
+                  </p>
+                </div>
+                <details
+                  ref={advancedRef}
+                  className="group rounded-[var(--radius-control)] border border-border bg-surface px-3"
+                >
+                  <summary className="flex min-h-11 cursor-pointer list-none select-none items-center justify-between gap-2 text-sm text-ink">
+                    <span>Tint and text shade</span>
+                    <span className="flex items-center gap-1 text-ink-soft">
+                      {usingDerived ? 'Automatic' : 'Custom'}
+                      <ChevronRight
+                        aria-hidden
+                        className="size-4 transition-transform group-open:rotate-90"
+                      />
+                    </span>
+                  </summary>
+                  <div className="space-y-4 pt-1 pb-4">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="accent-soft">Tint (backgrounds)</Label>
+                      <ColorField
+                        id="accent-soft"
+                        label="Tint"
+                        value={draft.accentSoft}
+                        onChange={(hex) => set('accentSoft', hex)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="accent-ink">Text shade (text on the tint)</Label>
+                      <ColorField
+                        id="accent-ink"
+                        label="Text shade"
+                        value={draft.accentInk}
+                        onChange={(hex) => set('accentInk', hex)}
+                      />
+                    </div>
+                    {derived && !usingDerived ? (
+                      <Button variant="link" onClick={() => patch(derived)}>
+                        Use the automatic tint and text shade
+                      </Button>
+                    ) : null}
+                  </div>
+                </details>
+                <PaletteWarnings palette={draft} />
+              </CardBody>
+            </Card>
+
+            <Card>
+              <CardHeader title="Fonts" />
+              <CardBody className="space-y-5">
+                <div className="space-y-2">
+                  <h3 className="text-sm font-medium text-ink">Headings</h3>
+                  <FontPicker
+                    label="Heading font"
+                    value={draft.fontDisplay}
+                    onChange={(id) => set('fontDisplay', id)}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <h3 className="text-sm font-medium text-ink">Body text</h3>
+                  <FontPicker
+                    label="Body text font"
+                    value={draft.fontUi}
+                    onChange={(id) => set('fontUi', id)}
+                  />
+                </div>
+              </CardBody>
+            </Card>
+
+            <Card>
+              <CardHeader title="Shape and spacing" />
+              <CardBody className="space-y-5">
+                <div className="space-y-2">
+                  <Label htmlFor="radius">Corner roundness</Label>
+                  <div className="flex items-center gap-3">
+                    <input
+                      id="radius"
+                      type="range"
+                      min={0}
+                      max={RADIUS_MAX}
+                      value={draft.radius}
+                      aria-valuetext={`${draft.radius} pixels`}
+                      onChange={(e) => set('radius', Number(e.target.value))}
+                      className="h-11 flex-1 accent-ink"
+                    />
+                    <span className="w-12 text-right text-sm tabular-nums text-ink-mute">
+                      {draft.radius}px
+                    </span>
+                  </div>
+                  <fieldset className="flex min-w-0 flex-wrap gap-2">
+                    <legend className="sr-only">Roundness presets</legend>
+                    {RADIUS_STOPS.map((r) => (
+                      <ChoiceButton
+                        key={r.value}
+                        on={draft.radius === r.value}
+                        onClick={() => set('radius', r.value)}
+                        ariaLabel={`${r.label} corners (${r.value}px)`}
+                      >
+                        <span
+                          aria-hidden
+                          className="mr-1.5 inline-block size-3 border-t-2 border-l-2 border-ink-mute align-[-1px]"
+                          style={{ borderTopLeftRadius: r.value / 2 }}
+                        />
+                        {r.label}
+                      </ChoiceButton>
+                    ))}
+                  </fieldset>
+                </div>
+                <fieldset className="min-w-0 space-y-2">
+                  <legend className="mb-2 text-sm font-medium text-ink">Spacing</legend>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {DENSITIES.map((d) => (
+                      <ChoiceButton
+                        key={d.id}
+                        on={draft.density === d.id}
+                        onClick={() => set('density', d.id)}
+                        block
+                      >
+                        <span className="block text-sm font-medium text-ink">{d.label}</span>
+                        <span className="mt-0.5 block text-sm font-normal text-ink-mute">
+                          {d.hint}
+                        </span>
+                      </ChoiceButton>
+                    ))}
+                  </div>
+                </fieldset>
+              </CardBody>
+            </Card>
+
+            <Card>
+              <CardHeader title="Booking page" />
+              <CardBody className="space-y-5">
+                <fieldset className="min-w-0">
+                  <legend className="mb-2 text-sm font-medium text-ink">Layout</legend>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {BOOKING_LAYOUTS.map((l) => (
+                      <ChoiceButton
+                        key={l}
+                        on={draft.bookingLayout === l}
+                        onClick={() => set('bookingLayout', l)}
+                        block
+                      >
+                        <LayoutSchematic layout={l} />
+                        <span className="mt-2 block text-sm font-medium text-ink">
+                          {LAYOUT_INFO[l].label}
+                        </span>
+                        <span className="mt-0.5 block text-sm font-normal leading-snug text-ink-mute">
+                          {LAYOUT_INFO[l].hint}
+                        </span>
+                      </ChoiceButton>
+                    ))}
+                  </div>
+                </fieldset>
+                <Field
+                  label="Headline"
+                  optional
+                  hint={`${draft.bookingHeadline.length} of ${HEADLINE_MAX} characters. Leave blank to use the wording shown.`}
+                >
+                  <Input
+                    maxLength={HEADLINE_MAX}
+                    value={draft.bookingHeadline}
+                    onChange={(e) => set('bookingHeadline', e.target.value)}
+                    placeholder={headlinePlaceholder}
+                  />
+                </Field>
+                <Field
+                  label="Introduction"
+                  optional
+                  hint={`${draft.bookingIntro.length} of ${INTRO_MAX} characters. Leave blank to use the wording shown. Plain text; line breaks are kept.`}
+                >
+                  <Textarea
+                    maxLength={INTRO_MAX}
+                    rows={4}
+                    value={draft.bookingIntro}
+                    onChange={(e) => set('bookingIntro', e.target.value)}
+                    placeholder={introPlaceholder}
+                    className="resize-y"
+                  />
+                </Field>
+              </CardBody>
+            </Card>
+
+            {/* Sticky save bar */}
+            <div className="sticky bottom-0 z-10 -mx-4 space-y-2 border-t border-border bg-bg/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-[var(--radius-container)] sm:border">
+              <FormError>
+                {formError ??
+                  (updateSettings.error
+                    ? errorMessage(updateSettings.error, "Couldn't save your branding.")
+                    : null)}
+              </FormError>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="min-w-0 flex-1 text-sm" aria-live="polite">
+                  {dirty ? (
+                    <span className="font-medium text-ink">Unsaved changes</span>
+                  ) : (
+                    <span className="text-ink-soft">All changes saved</span>
+                  )}
+                </p>
+                <Button
+                  variant="ghost"
+                  onClick={() => void onDiscard()}
+                  disabled={!dirty || updateSettings.isPending}
+                >
+                  Discard
+                </Button>
+                <Button type="submit" disabled={!dirty} pending={updateSettings.isPending}>
+                  Save branding
+                </Button>
+              </div>
+            </div>
+          </form>
+
+          {preview}
+        </div>
+      )}
+    </Page>
   );
 }
 
@@ -766,7 +778,7 @@ function ChoiceButton({
 }: {
   on: boolean;
   onClick: () => void;
-  children: React.ReactNode;
+  children: ReactNode;
   ariaLabel?: string;
   block?: boolean;
 }) {
@@ -776,67 +788,57 @@ function ChoiceButton({
       aria-pressed={on}
       aria-label={ariaLabel}
       onClick={onClick}
-      className={`rounded-md border text-left text-[12px] text-ink transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:hover:border-border ${
-        block ? 'px-3 py-2.5' : 'px-2.5 py-1'
-      }`}
-      style={{
-        borderColor: on ? 'var(--color-ink)' : 'var(--color-border)',
-        background: on ? 'var(--color-surface-mute)' : 'var(--color-surface)',
-        boxShadow: on ? '0 0 0 1px var(--color-ink)' : undefined,
-      }}
+      className={cn(
+        'min-h-11 rounded-[var(--radius-control)] border text-left text-sm text-ink transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink',
+        block ? 'px-3 py-2.5' : 'px-3 py-1.5',
+        on
+          ? 'border-ink bg-surface-mute ring-1 ring-ink'
+          : 'border-border bg-surface hover:border-border-strong',
+      )}
     >
       {children}
     </button>
   );
 }
 
-function Counter({ value, max }: { value: string; max: number }) {
-  const n = value.length;
-  return (
-    <span
-      className="text-[11px] font-mono tabular-nums"
-      style={{ color: n >= max ? 'var(--color-danger)' : 'var(--color-ink-soft)' }}
-    >
-      {n}/{max}
-    </span>
-  );
-}
-
 function LayoutSchematic({ layout }: { layout: BookingLayout }) {
   const bar = 'bg-border-strong rounded-[2px]';
   return (
-    <div aria-hidden className="h-10 w-full rounded border border-border bg-bg p-1 flex gap-1">
+    <span
+      aria-hidden
+      className="flex h-10 w-full gap-1 rounded-[var(--radius-control)] border border-border bg-bg p-1"
+    >
       {layout === 'sidebar' && (
         <>
-          <div className="w-1/3 bg-surface-mute rounded-[2px] p-0.5 space-y-0.5">
-            <div className={`${bar} h-1 w-3/4`} />
-            <div className={`${bar} h-1 w-1/2`} />
-          </div>
-          <div className="flex-1 grid grid-cols-3 gap-0.5 content-start pt-0.5">
+          <span className="block w-1/3 space-y-0.5 rounded-[2px] bg-surface-mute p-0.5">
+            <span className={`${bar} block h-1 w-3/4`} />
+            <span className={`${bar} block h-1 w-1/2`} />
+          </span>
+          <span className="grid flex-1 grid-cols-3 content-start gap-0.5 pt-0.5">
             {[0, 1, 2, 3, 4, 5].map((i) => (
-              <div key={i} className={`${bar} h-1.5`} />
+              <span key={i} className={`${bar} block h-1.5`} />
             ))}
-          </div>
+          </span>
         </>
       )}
       {layout === 'stacked' && (
-        <div className="flex-1 flex flex-col gap-0.5">
-          <div className="h-3 bg-surface-mute rounded-[2px]" />
-          <div className="grid grid-cols-4 gap-0.5">
+        <span className="flex flex-1 flex-col gap-0.5">
+          <span className="block h-3 rounded-[2px] bg-surface-mute" />
+          <span className="grid grid-cols-4 gap-0.5">
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className={`${bar} h-1.5`} />
+              <span key={i} className={`${bar} block h-1.5`} />
             ))}
-          </div>
-        </div>
+          </span>
+        </span>
       )}
       {layout === 'inline' &&
         [0, 1, 2, 3].map((i) => (
-          <div key={i} className="flex-1 flex flex-col gap-0.5">
-            <div className="h-1 bg-ink-soft rounded-[2px] w-2/3" />
-            <div className={`${bar} h-1.5`} />
-            <div className={`${bar} h-1.5`} />
-          </div>
+          <span key={i} className="flex flex-1 flex-col gap-0.5">
+            <span className="block h-1 w-2/3 rounded-[2px] bg-ink-soft" />
+            <span className={`${bar} block h-1.5`} />
+            <span className={`${bar} block h-1.5`} />
+          </span>
         ))}
-    </div>
+    </span>
   );
 }

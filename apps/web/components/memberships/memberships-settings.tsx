@@ -1,522 +1,704 @@
 'use client';
 
-import { Button, Input, Label } from '@udyamflow/ui';
-import { useState } from 'react';
-import { MemberNote, useActiveRole } from '@/components/app-shell/use-role';
+import type { inferRouterOutputs } from '@trpc/server';
+import type { AppRouter } from '@udyamflow/api';
+import { formatDate, formatMoney, type StatusTone } from '@udyamflow/tokens';
+import {
+  Badge,
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  Checkbox,
+  type Column,
+  CopyField,
+  DataList,
+  Dialog,
+  EmptyState,
+  Field,
+  FormError,
+  Input,
+  Notice,
+  Page,
+  QueryError,
+  Section,
+  Select,
+  Skeleton,
+  SkeletonList,
+  Textarea,
+  useConfirm,
+  useToast,
+} from '@udyamflow/ui';
+import { Plus, Repeat, Users } from 'lucide-react';
+import Link from 'next/link';
+import { useId, useRef, useState } from 'react';
+import { useWorkspace } from '@/components/app-shell/workspace-context';
+import { SettingsPageHeader } from '@/components/settings/settings-nav';
+import { errorMessage } from '@/lib/errors';
 import { trpc } from '@/lib/trpc/react';
-import { formatCadence, formatMoney, statusLabel } from './format';
+import { useDialogGuard } from '@/lib/use-unsaved-guard';
 
+type Outputs = inferRouterOutputs<AppRouter>['membership'];
+type Plan = Outputs['listPlans'][number];
+type Subscription = Outputs['listSubscriptions'][number];
 type Interval = 'week' | 'month' | 'year';
+
 const TERMINAL = new Set(['cancelled', 'completed', 'expired', 'failed']);
 
-// Checkbox list of the tenant's active services — what a plan covers.
-function ServicePicker({
-  id,
-  services,
-  value,
-  onChange,
-}: {
-  id: string;
-  services: { id: string; name: string }[];
-  value: string[];
-  onChange: (ids: string[]) => void;
-}) {
-  if (services.length === 0) {
-    return (
-      <div className="text-[12px] text-ink-mute">
-        Add a service first —{' '}
-        <a href="/settings/services" className="underline">
-          Settings · Services
-        </a>
-        .
-      </div>
-    );
-  }
-  return (
-    <fieldset
-      aria-labelledby={`${id}-label`}
-      className="max-h-40 overflow-y-auto border border-border rounded-md px-2.5 py-1.5 space-y-1"
-    >
-      {services.map((svc) => (
-        <label key={svc.id} className="flex items-center gap-2 text-[13px] text-ink">
-          <input
-            type="checkbox"
-            checked={value.includes(svc.id)}
-            onChange={(e) =>
-              onChange(e.target.checked ? [...value, svc.id] : value.filter((v) => v !== svc.id))
-            }
-          />
-          <span className="truncate">{svc.name}</span>
-        </label>
-      ))}
-    </fieldset>
-  );
-}
+// Membership statuses in words.
+const STATUS: Record<string, { label: string; tone: StatusTone }> = {
+  initialized: { label: 'Waiting for customer', tone: 'neutral' },
+  pending_approval: { label: 'Waiting for bank approval', tone: 'warning' },
+  active: { label: 'Active', tone: 'success' },
+  on_hold: { label: 'Payment failed', tone: 'danger' },
+  paused: { label: 'Paused', tone: 'warning' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
+  completed: { label: 'Ended', tone: 'neutral' },
+  expired: { label: 'Expired', tone: 'neutral' },
+  failed: { label: "Couldn't start", tone: 'danger' },
+};
 
-function StatusBadge({ status }: { status: string }) {
-  const good = status === 'active';
-  const bad = TERMINAL.has(status) || status === 'on_hold';
-  return (
-    <span
-      className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded whitespace-nowrap"
-      style={{
-        background: good ? 'var(--accent-soft)' : 'var(--color-surface-mute)',
-        color: good ? 'var(--accent-ink)' : bad ? 'var(--color-danger)' : 'var(--color-ink-mute)',
-      }}
-    >
-      {statusLabel(status)}
-    </span>
-  );
+const INTERVAL_WORD: Record<string, [string, string]> = {
+  week: ['week', 'weeks'],
+  month: ['month', 'months'],
+  year: ['year', 'years'],
+};
+
+// "₹2,000 a month" / "₹5,000 every 3 months". No shared formatter exists
+// for billing cycles yet (see @udyamflow/tokens).
+function priceLine(cents: number, currency: string, interval: string, count: number) {
+  const [one, many] = INTERVAL_WORD[interval] ?? [interval, `${interval}s`];
+  const money = formatMoney(cents, currency);
+  return count <= 1 ? `${money} a ${one}` : `${money} every ${count} ${many}`;
 }
 
 export function MembershipsSettings({
-  missingEnv,
+  paymentsReady,
   webhookUrl,
   publicUrl,
 }: {
-  missingEnv: string[];
+  paymentsReady: boolean;
   webhookUrl: string;
   publicUrl: string | null;
 }) {
-  const utils = trpc.useUtils();
-  const { isAdmin } = useActiveRole();
+  const { isAdmin, platformStaff } = useWorkspace();
+  const [editing, setEditing] = useState<Plan | 'new' | null>(null);
   const plans = trpc.membership.listPlans.useQuery();
-  const subs = trpc.membership.listSubscriptions.useQuery();
-  const services = trpc.service.list.useQuery();
-  const serviceOptions = (services.data ?? []).map((s) => ({ id: s.id, name: s.name }));
-  const create = trpc.membership.createPlan.useMutation({
-    onSuccess: () => utils.membership.listPlans.invalidate(),
-  });
-  const update = trpc.membership.updatePlan.useMutation({
-    onSuccess: () => utils.membership.listPlans.invalidate(),
-  });
-  const cancel = trpc.membership.cancelSubscription.useMutation({
-    onSuccess: () => utils.membership.listSubscriptions.invalidate(),
-    onError: (e) => alert(e.message),
-  });
-
-  const [name, setName] = useState('');
-  const [price, setPrice] = useState(2000);
-  const [interval, setBillingInterval] = useState<Interval>('month');
-  const [intervalCount, setIntervalCount] = useState(1);
-  const [sessions, setSessions] = useState('');
-  const [description, setDescription] = useState('');
-  const [serviceIds, setServiceIds] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{
-    id: string;
-    name: string;
-    description: string;
-    serviceIds: string[];
-  } | null>(null);
-
-  async function onCreate() {
-    setError(null);
-    if (name.trim().length < 2) return setError('Name is required');
-    if (!(price >= 1)) return setError('Price must be at least ₹1');
-    if (serviceIds.length === 0) return setError('Pick at least one service the plan covers');
-    await create
-      .mutateAsync({
-        name: name.trim(),
-        description: description.trim() || undefined,
-        amountCents: Math.round(price * 100),
-        currency: 'INR',
-        interval,
-        intervalCount,
-        sessionsPerCycle: sessions ? Number(sessions) : null,
-        serviceIds,
-      })
-      .then(() => {
-        setName('');
-        setDescription('');
-        setSessions('');
-        setServiceIds([]);
-      })
-      .catch((e: Error) => setError(e.message));
-  }
-
-  async function onSaveEdit() {
-    if (!editing) return;
-    if (editing.serviceIds.length === 0) return alert('Pick at least one service the plan covers');
-    await update
-      .mutateAsync({
-        id: editing.id,
-        name: editing.name,
-        description: editing.description,
-        serviceIds: editing.serviceIds,
-      })
-      .then(() => setEditing(null))
-      .catch((e: Error) => alert(e.message));
-  }
 
   return (
-    <div className="px-4 sm:px-8 lg:px-12 py-8 sm:py-10 max-w-[1280px] mx-auto">
-      <div className="mb-8">
-        <div className="text-[11px] text-ink-soft uppercase tracking-wider mb-2 font-mono">
-          Settings · Memberships
-        </div>
-        <h1 className="text-[32px] font-medium tracking-tight text-ink">Memberships</h1>
-        <p className="text-[14px] text-ink-mute mt-2 max-w-[680px]">
-          Sell recurring packages like “₹2,000 / month”. Customers approve a one-time UPI Autopay,
-          eNACH or card mandate through Cashfree and are debited automatically every cycle.
-          {publicUrl && (
-            <>
-              {' '}
-              Share your sign-up page:{' '}
-              <a href={publicUrl} target="_blank" rel="noreferrer" className="underline text-ink">
-                {publicUrl.replace(/^https?:\/\//, '')}
-              </a>
-            </>
-          )}
-        </p>
-      </div>
-
-      {!isAdmin && <MemberNote what="manage membership billing" />}
-      <fieldset disabled={!isAdmin} className="min-w-0">
-        {missingEnv.length > 0 && (
-          <div className="mb-6 bg-surface border border-border rounded-xl p-5 max-w-[860px]">
-            <div className="flex items-center gap-2">
-              <div className="text-[15px] font-medium text-ink">Cashfree Subscriptions</div>
-              <span className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded bg-surface-mute text-ink-mute">
-                Not configured
-              </span>
-            </div>
-            <div className="mt-2 text-[12px] text-ink-mute">
-              You can set up plans now, but customers can't subscribe until these are set in your
-              environment:
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                {missingEnv.map((m) => (
-                  <span
-                    key={m}
-                    className="text-[11px] px-2 py-0.5 rounded font-mono bg-surface-mute text-ink"
-                  >
-                    {m}
+    <Page>
+      <SettingsPageHeader
+        href="/settings/memberships"
+        description="Sell plans like “₹2,000 a month”. Customers approve automatic payments once, with UPI Autopay, their bank account or a card, and are charged every cycle."
+        memberNote="add plans or cancel memberships"
+        actions={
+          isAdmin && plans.data?.length ? (
+            <Button onClick={() => setEditing('new')}>
+              <Plus aria-hidden />
+              Add plan
+            </Button>
+          ) : undefined
+        }
+      />
+      <div className="space-y-10">
+        {!paymentsReady || publicUrl ? (
+          <div className="space-y-4">
+            {!paymentsReady ? (
+              <Notice tone="warning" title="Automatic payments aren't switched on yet">
+                You can set up plans now, but customers can't sign up until automatic payments in
+                rupees are on for your workspace. Write to support and we'll turn them on.
+                {platformStaff ? (
+                  <span className="mt-1 block text-xs text-ink-soft">
+                    Staff: the server has no Cashfree keys.
                   </span>
-                ))}
+                ) : null}
+              </Notice>
+            ) : null}
+            {publicUrl ? (
+              <div className="max-w-xl space-y-1.5">
+                <p className="text-sm font-medium text-ink">Sign-up page</p>
+                <CopyField label="Sign-up page link" value={publicUrl} />
+                <p className="text-xs text-ink-soft">
+                  Share this link so customers can pick a plan and sign up.
+                </p>
               </div>
-            </div>
+            ) : null}
           </div>
+        ) : null}
+
+        <Section title="Plans">
+          <Card>
+            {plans.error ? (
+              <CardBody>
+                <QueryError
+                  message={errorMessage(plans.error)}
+                  retrying={plans.isFetching}
+                  onRetry={() => void plans.refetch()}
+                />
+              </CardBody>
+            ) : !plans.data ? (
+              <SkeletonList rows={2} />
+            ) : (
+              <PlanList plans={plans.data} onEdit={setEditing} onAdd={() => setEditing('new')} />
+            )}
+          </Card>
+        </Section>
+
+        <Section title="Members" description="Customers on a plan, and when they're next charged.">
+          <Card>
+            <Subscribers />
+          </Card>
+        </Section>
+
+        {platformStaff ? (
+          <Card>
+            <CardHeader
+              title="Subscription webhook"
+              description="Only UdyamFlow staff see this. Add it in Cashfree for subscription events."
+            />
+            <CardBody>
+              <CopyField label="Subscription webhook" value={webhookUrl} />
+            </CardBody>
+          </Card>
+        ) : null}
+      </div>
+      {editing ? (
+        <PlanDialog plan={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />
+      ) : null}
+    </Page>
+  );
+}
+
+function PlanList({
+  plans,
+  onEdit,
+  onAdd,
+}: {
+  plans: Plan[];
+  onEdit: (p: Plan) => void;
+  onAdd: () => void;
+}) {
+  const { isAdmin } = useWorkspace();
+  const utils = trpc.useUtils();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const toggle = trpc.membership.updatePlan.useMutation({
+    onSuccess: async (_r, vars) => {
+      await utils.membership.listPlans.invalidate();
+      toast.success(vars.active ? 'Plan activated' : 'Plan deactivated');
+    },
+    onError: (err) => toast.error(errorMessage(err, "Couldn't change the plan.")),
+  });
+
+  async function onToggle(p: Plan) {
+    if (p.active) {
+      const ok = await confirm({
+        title: `Deactivate ${p.name}?`,
+        body: 'It comes off your sign-up page, so nobody new can join. People already on it aren’t cancelled. You can activate it again later.',
+        confirmLabel: 'Deactivate plan',
+        cancelLabel: 'Keep plan',
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
+    toggle.mutate({ id: p.id, active: !p.active });
+  }
+
+  const columns: Column<Plan>[] = [
+    {
+      key: 'name',
+      header: 'Plan',
+      width: '2fr',
+      cell: (p) => (
+        <span className="block min-w-0">
+          <span className="block font-medium text-ink">{p.name}</span>
+          {p.description ? (
+            <span className="block text-sm font-normal text-ink-mute">{p.description}</span>
+          ) : null}
+          <span className="block text-sm font-normal text-ink-mute">
+            {p.services.length > 0 ? (
+              `Covers ${p.services.map((s) => s.name).join(', ')}`
+            ) : (
+              <span className="text-danger">Covers no services. Edit it to pick some.</span>
+            )}
+          </span>
+          {p.sessionsPerCycle ? (
+            <span className="block text-sm font-normal text-ink-mute">
+              {p.sessionsPerCycle} {p.sessionsPerCycle === 1 ? 'visit' : 'visits'} each cycle
+            </span>
+          ) : null}
+        </span>
+      ),
+    },
+    {
+      key: 'price',
+      header: 'Price',
+      cell: (p) => (
+        <span className="text-ink tabular-nums">
+          {priceLine(p.amountCents, p.currency, p.interval, p.intervalCount)}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      cell: (p) =>
+        p.active ? (
+          <Badge tone="success" dot>
+            Active
+          </Badge>
+        ) : (
+          <Badge>Inactive</Badge>
+        ),
+    },
+  ];
+
+  return (
+    <DataList
+      rows={plans}
+      columns={columns}
+      rowKey={(p) => p.id}
+      caption="Membership plans"
+      actions={
+        isAdmin
+          ? (p) => (
+              <span className="flex gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="min-h-11 sm:min-h-9"
+                  onClick={() => onEdit(p)}
+                >
+                  Edit<span className="sr-only"> {p.name}</span>
+                </Button>
+                <Button
+                  variant={p.active ? 'danger-ghost' : 'ghost'}
+                  size="sm"
+                  className="min-h-11 sm:min-h-9"
+                  pending={toggle.isPending && toggle.variables?.id === p.id}
+                  onClick={() => onToggle(p)}
+                >
+                  {p.active ? 'Deactivate' : 'Activate'}
+                  <span className="sr-only"> {p.name}</span>
+                </Button>
+              </span>
+            )
+          : undefined
+      }
+      empty={
+        <EmptyState
+          icon={<Repeat />}
+          title="No membership plans yet"
+          body="A plan is a price each week, month or year that covers chosen services, like “₹2,000 a month for 8 visits”."
+          action={
+            isAdmin ? (
+              <Button onClick={onAdd}>
+                <Plus aria-hidden />
+                Add your first plan
+              </Button>
+            ) : undefined
+          }
+        />
+      }
+    />
+  );
+}
+
+function Subscribers() {
+  const { isAdmin } = useWorkspace();
+  const utils = trpc.useUtils();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const subs = trpc.membership.listSubscriptions.useQuery();
+  const locations = trpc.location.list.useQuery();
+  const tz =
+    locations.data?.find((l) => l.currency === 'INR')?.timezone ??
+    locations.data?.[0]?.timezone ??
+    'Asia/Kolkata';
+  const cancel = trpc.membership.cancelSubscription.useMutation({
+    onSuccess: async () => {
+      await utils.membership.listSubscriptions.invalidate();
+      toast.success('Membership cancelled');
+    },
+    onError: (err) => toast.error(errorMessage(err, "Couldn't cancel the membership.")),
+  });
+
+  async function onCancel(s: Subscription) {
+    const ok = await confirm({
+      title: `Cancel ${s.customerName}'s membership?`,
+      body: `Automatic payments for ${s.planName} stop now and no more payments are taken.`,
+      confirmLabel: 'Cancel membership',
+      cancelLabel: 'Keep membership',
+      tone: 'danger',
+    });
+    if (ok) cancel.mutate({ id: s.id });
+  }
+
+  if (subs.error) {
+    return (
+      <CardBody>
+        <QueryError
+          message={errorMessage(subs.error)}
+          retrying={subs.isFetching}
+          onRetry={() => void subs.refetch()}
+        />
+      </CardBody>
+    );
+  }
+  if (!subs.data) return <SkeletonList rows={3} />;
+
+  const columns: Column<Subscription>[] = [
+    {
+      key: 'customer',
+      header: 'Customer',
+      width: '1.3fr',
+      cell: (s) => (
+        <span className="block min-w-0">
+          <Link
+            href={`/customers/${s.customerId}`}
+            className="font-medium text-ink underline-offset-4 hover:underline"
+          >
+            {s.customerName}
+          </Link>
+          {s.customerPhone ? (
+            <span className="block text-sm font-normal text-ink-mute tabular-nums">
+              {s.customerPhone}
+            </span>
+          ) : null}
+        </span>
+      ),
+    },
+    {
+      key: 'plan',
+      header: 'Plan',
+      width: '1.3fr',
+      cell: (s) => (
+        <span className="block min-w-0">
+          <span className="block text-ink">{s.planName}</span>
+          <span className="block text-sm tabular-nums">
+            {priceLine(s.amountCents, s.currency, s.interval, s.intervalCount)}
+          </span>
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      cell: (s) => {
+        const st = STATUS[s.status] ?? { label: 'Unknown', tone: 'neutral' as const };
+        return (
+          <Badge tone={st.tone} dot>
+            {st.label}
+          </Badge>
+        );
+      },
+    },
+    {
+      key: 'next',
+      header: 'Next payment',
+      mobileLabel: true,
+      cell: (s) =>
+        s.nextChargeAt && !TERMINAL.has(s.status) ? (
+          <span className="tabular-nums">{formatDate(s.nextChargeAt, tz, { weekday: false })}</span>
+        ) : (
+          'None'
+        ),
+    },
+  ];
+
+  return (
+    <DataList
+      rows={subs.data}
+      columns={columns}
+      rowKey={(s) => s.id}
+      caption="Members"
+      actions={
+        isAdmin
+          ? (s) =>
+              TERMINAL.has(s.status) ? null : (
+                <Button
+                  variant="danger-ghost"
+                  size="sm"
+                  className="min-h-11 sm:min-h-9"
+                  pending={cancel.isPending && cancel.variables?.id === s.id}
+                  onClick={() => onCancel(s)}
+                >
+                  Cancel<span className="sr-only"> {s.customerName}'s membership</span>
+                </Button>
+              )
+          : undefined
+      }
+      empty={
+        <EmptyState
+          icon={<Users />}
+          title="No members yet"
+          body="When customers sign up from your sign-up page, they show up here with their next payment date."
+        />
+      }
+    />
+  );
+}
+
+type PlanErrors = Partial<Record<'name' | 'price' | 'count' | 'sessions' | 'services', string>>;
+
+function PlanDialog({ plan, onClose }: { plan: Plan | null; onClose: () => void }) {
+  const formId = useId();
+  const servicesLabelId = useId();
+  const servicesErrorId = useId();
+  const utils = trpc.useUtils();
+  const toast = useToast();
+  const services = trpc.service.list.useQuery();
+  const serviceOptions = (services.data ?? []).map((s) => ({ id: s.id, name: s.name }));
+
+  const initial = {
+    name: plan?.name ?? '',
+    description: plan?.description ?? '',
+    price: '',
+    count: '1',
+    interval: 'month' as Interval,
+    sessions: '',
+    serviceIds: plan?.services.map((s) => s.id) ?? [],
+  };
+  const [f, setF] = useState(initial);
+  const [errors, setErrors] = useState<PlanErrors>({});
+  const nameRef = useRef<HTMLInputElement>(null);
+  const priceRef = useRef<HTMLInputElement>(null);
+  const countRef = useRef<HTMLInputElement>(null);
+  const sessionsRef = useRef<HTMLInputElement>(null);
+  const servicesRef = useRef<HTMLFieldSetElement>(null);
+
+  const dirty =
+    f.name !== initial.name ||
+    f.description !== initial.description ||
+    f.price !== initial.price ||
+    f.count !== initial.count ||
+    f.interval !== initial.interval ||
+    f.sessions !== initial.sessions ||
+    f.serviceIds.join() !== initial.serviceIds.join();
+  const canClose = useDialogGuard(dirty, onClose);
+
+  const done = async (words: string) => {
+    await utils.membership.listPlans.invalidate();
+    toast.success(words);
+    onClose();
+  };
+  const create = trpc.membership.createPlan.useMutation({ onSuccess: () => done('Plan added') });
+  const update = trpc.membership.updatePlan.useMutation({ onSuccess: () => done('Plan saved') });
+  const mutation = plan ? update : create;
+
+  const set =
+    (k: 'name' | 'description' | 'price' | 'count' | 'sessions') =>
+    (e: { target: { value: string } }) => {
+      const value = e.target.value;
+      setF((p) => ({ ...p, [k]: value }));
+      setErrors((p) => ({ ...p, [k]: undefined }));
+    };
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const found: PlanErrors = {};
+    if (f.name.trim().length < 2) found.name = 'Give it a name, like “Monthly unlimited”.';
+    const price = Number(f.price.replace(/[,\s]/g, ''));
+    const count = Number(f.count);
+    const sessions = f.sessions.trim() ? Number(f.sessions) : null;
+    if (!plan) {
+      if (!f.price.trim() || !Number.isFinite(price) || price < 1 || price > 1_00_000)
+        found.price = 'Enter a price between ₹1 and ₹1,00,000.';
+      if (!Number.isInteger(count) || count < 1 || count > 12)
+        found.count = 'Enter a number from 1 to 12.';
+      if (sessions !== null && (!Number.isInteger(sessions) || sessions < 1 || sessions > 365))
+        found.sessions = 'Enter a number from 1 to 365, or leave it empty.';
+    }
+    if (f.serviceIds.length === 0) found.services = 'Pick at least one service the plan covers.';
+    setErrors(found);
+    if (found.name) return nameRef.current?.focus();
+    if (found.price) return priceRef.current?.focus();
+    if (found.count) return countRef.current?.focus();
+    if (found.sessions) return sessionsRef.current?.focus();
+    if (found.services) return servicesRef.current?.querySelector('input')?.focus();
+
+    if (plan) {
+      update.mutate({
+        id: plan.id,
+        name: f.name.trim(),
+        description: f.description.trim(),
+        serviceIds: f.serviceIds,
+      });
+    } else {
+      create.mutate({
+        name: f.name.trim(),
+        description: f.description.trim() || undefined,
+        amountCents: Math.round(price * 100),
+        currency: 'INR',
+        interval: f.interval,
+        intervalCount: count,
+        sessionsPerCycle: sessions,
+        serviceIds: f.serviceIds,
+      });
+    }
+  }
+
+  const price = Number(f.price.replace(/[,\s]/g, ''));
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      canClose={canClose}
+      size="md"
+      title={plan ? `Edit ${plan.name}` : 'Add a plan'}
+      footer={
+        <>
+          <Button variant="outline" onClick={() => canClose() && onClose()}>
+            Cancel
+          </Button>
+          <Button type="submit" form={formId} pending={mutation.isPending}>
+            {plan ? 'Save plan' : 'Add plan'}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} noValidate onSubmit={submit} className="space-y-4">
+        <Field label="Name" error={errors.name} required>
+          <Input
+            ref={nameRef}
+            placeholder="Monthly unlimited"
+            value={f.name}
+            onChange={set('name')}
+          />
+        </Field>
+
+        {plan ? (
+          <Notice
+            title={priceLine(plan.amountCents, plan.currency, plan.interval, plan.intervalCount)}
+          >
+            The price and billing cycle can't change once a plan is saved, because customers
+            approved automatic payments for that amount. To change the price, add a new plan and
+            deactivate this one.
+          </Notice>
+        ) : (
+          <>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Price in rupees" error={errors.price} required>
+                <Input
+                  ref={priceRef}
+                  inputMode="decimal"
+                  placeholder="2000"
+                  value={f.price}
+                  onChange={set('price')}
+                />
+              </Field>
+              <Field
+                label="Visits each cycle"
+                optional
+                error={errors.sessions}
+                hint="Leave empty for unlimited."
+              >
+                <Input
+                  ref={sessionsRef}
+                  inputMode="numeric"
+                  value={f.sessions}
+                  onChange={set('sessions')}
+                />
+              </Field>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Charge every" error={errors.count}>
+                <Input ref={countRef} inputMode="numeric" value={f.count} onChange={set('count')} />
+              </Field>
+              <Field label="Cycle">
+                <Select
+                  value={f.interval}
+                  onChange={(e) => setF((p) => ({ ...p, interval: e.target.value as Interval }))}
+                >
+                  <option value="week">{f.count === '1' ? 'Week' : 'Weeks'}</option>
+                  <option value="month">{f.count === '1' ? 'Month' : 'Months'}</option>
+                  <option value="year">{f.count === '1' ? 'Year' : 'Years'}</option>
+                </Select>
+              </Field>
+            </div>
+            <p className="text-sm text-ink-mute">
+              The price and billing cycle can't change after you save, because customers approve
+              automatic payments for that exact amount.
+              {f.interval === 'year'
+                ? ' UPI Autopay has no yearly option, so yearly plans are paid from a bank account or card.'
+                : ''}
+              {price > 15_000
+                ? ' Above ₹15,000 a payment, customers paying by UPI Autopay or card confirm each payment again.'
+                : ''}
+            </p>
+          </>
         )}
 
-        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px] gap-6">
-          <div className="bg-surface border border-border rounded-xl h-fit">
-            {plans.isLoading ? (
-              <div className="p-8 text-center text-[13px] text-ink-mute">Loading…</div>
-            ) : plans.data && plans.data.length > 0 ? (
-              plans.data.map((p) => (
-                <div
-                  key={p.id}
-                  className="px-5 py-4 border-t border-border first:border-t-0 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_160px_150px] gap-4 items-start"
-                  style={{ opacity: p.active ? 1 : 0.6 }}
-                >
-                  <div>
-                    {editing?.id === p.id ? (
-                      <div className="grid gap-2">
-                        <Input
-                          value={editing.name}
-                          onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                        />
-                        <textarea
-                          className="w-full text-[13px] bg-surface border border-border rounded-md px-2.5 py-1.5 text-ink"
-                          rows={2}
-                          value={editing.description}
-                          onChange={(e) => setEditing({ ...editing, description: e.target.value })}
-                        />
-                        <div
-                          id={`mp-edit-${p.id}-label`}
-                          className="text-[11px] uppercase tracking-wider text-ink-soft font-mono"
-                        >
-                          Covered services
-                        </div>
-                        <ServicePicker
-                          id={`mp-edit-${p.id}`}
-                          services={serviceOptions}
-                          value={editing.serviceIds}
-                          onChange={(ids) => setEditing({ ...editing, serviceIds: ids })}
-                        />
-                        <div className="flex gap-2">
-                          <Button size="sm" onClick={onSaveEdit} disabled={update.isPending}>
-                            Save
-                          </Button>
-                          <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
-                            Cancel
-                          </Button>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[14px] font-medium text-ink">{p.name}</span>
-                          {!p.active && (
-                            <span className="text-[10px] uppercase tracking-wider font-mono px-1.5 py-0.5 rounded bg-surface-mute text-ink-mute">
-                              Inactive
-                            </span>
-                          )}
-                        </div>
-                        {p.description && (
-                          <div className="text-[12px] text-ink-mute">{p.description}</div>
-                        )}
-                        {p.sessionsPerCycle && (
-                          <div className="text-[12px] text-ink-mute">
-                            {p.sessionsPerCycle} sessions per cycle
-                          </div>
-                        )}
-                        <div className="text-[12px] text-ink-mute">
-                          {p.services.length > 0 ? (
-                            <>Covers: {p.services.map((svc) => svc.name).join(', ')}</>
-                          ) : (
-                            <span className="text-danger">
-                              Covers no services — edit to pick some.
-                            </span>
-                          )}
-                        </div>
-                        {p.cashfreePlanId && (
-                          <div className="text-[11px] text-ink-soft mt-1">
-                            Live at Cashfree — price and interval are locked.
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  <div className="text-[13px] font-mono text-ink">
-                    {formatMoney(p.amountCents, p.currency)}{' '}
-                    <span className="text-ink-mute">
-                      {formatCadence(p.interval, p.intervalCount)}
-                    </span>
-                  </div>
-                  <div className="text-right space-x-3">
-                    {editing?.id !== p.id && (
-                      <button
-                        type="button"
-                        className="text-[12px] text-ink-mute hover:text-ink"
-                        onClick={() =>
-                          setEditing({
-                            id: p.id,
-                            name: p.name,
-                            description: p.description ?? '',
-                            serviceIds: p.services.map((svc) => svc.id),
-                          })
-                        }
-                      >
-                        Edit
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="text-[12px] text-ink-mute hover:text-ink"
-                      disabled={update.isPending}
-                      onClick={() => update.mutate({ id: p.id, active: !p.active })}
-                    >
-                      {p.active ? 'Deactivate' : 'Activate'}
-                    </button>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="p-12 text-center text-[13px] text-ink-mute">
-                No membership plans yet — add one on the right.
-              </div>
-            )}
-          </div>
+        <Field label="Description" optional hint="What's included, in a line or two.">
+          <Textarea rows={3} value={f.description} onChange={set('description')} />
+        </Field>
 
-          <div className="bg-surface border border-border rounded-xl p-5 space-y-3 h-fit">
-            <div className="text-[11px] uppercase tracking-wider text-ink-soft font-mono">
-              Add plan
+        <fieldset
+          ref={servicesRef}
+          aria-describedby={errors.services ? servicesErrorId : undefined}
+          className="min-w-0 space-y-2"
+        >
+          <legend id={servicesLabelId} className="text-sm font-medium text-ink">
+            Services it covers
+          </legend>
+          <p className="text-xs text-ink-soft">
+            Members book these with a visit from their plan. You can change this later.
+          </p>
+          {services.error ? (
+            <QueryError
+              message={errorMessage(services.error)}
+              retrying={services.isFetching}
+              onRetry={() => void services.refetch()}
+            />
+          ) : !services.data ? (
+            <div className="space-y-2" role="status" aria-label="Loading">
+              <Skeleton className="h-5 w-1/2" />
+              <Skeleton className="h-5 w-2/3" />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mp-name">Name</Label>
-              <Input
-                id="mp-name"
-                placeholder="e.g. Monthly unlimited"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="mp-price">Price (₹)</Label>
-                <Input
-                  id="mp-price"
-                  type="number"
-                  min={1}
-                  step={50}
-                  value={price}
-                  onChange={(e) => setPrice(Number(e.target.value))}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="mp-sessions">Sessions / cycle</Label>
-                <Input
-                  id="mp-sessions"
-                  type="number"
-                  min={1}
-                  placeholder="Optional"
-                  value={sessions}
-                  onChange={(e) => setSessions(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="mp-every">Every</Label>
-                <Input
-                  id="mp-every"
-                  type="number"
-                  min={1}
-                  max={12}
-                  value={intervalCount}
-                  onChange={(e) => setIntervalCount(Math.max(1, Number(e.target.value) || 1))}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="mp-interval">Interval</Label>
-                <select
-                  id="mp-interval"
-                  className="w-full text-[13px] bg-surface border border-border rounded-md px-2.5 py-1.5 text-ink"
-                  value={interval}
-                  onChange={(e) => setBillingInterval(e.target.value as Interval)}
+          ) : serviceOptions.length === 0 ? (
+            <Notice
+              action={
+                <Link
+                  href="/settings/services"
+                  className="inline-flex min-h-11 items-center font-medium text-ink underline underline-offset-4"
                 >
-                  <option value="week">Week</option>
-                  <option value="month">Month</option>
-                  <option value="year">Year</option>
-                </select>
-              </div>
+                  Add a service
+                </Link>
+              }
+            >
+              Add a service first, then come back to make a plan.
+            </Notice>
+          ) : (
+            <div className="max-h-56 space-y-1 overflow-y-auto rounded-[var(--radius-control)] border border-border-strong p-2">
+              {serviceOptions.map((svc) => (
+                <Checkbox
+                  key={svc.id}
+                  className="min-h-11 items-center rounded-[var(--radius-control)] px-2 hover:bg-surface-mute"
+                  checked={f.serviceIds.includes(svc.id)}
+                  onCheckedChange={(on) => {
+                    setF((p) => ({
+                      ...p,
+                      serviceIds: on
+                        ? [...p.serviceIds, svc.id]
+                        : p.serviceIds.filter((id) => id !== svc.id),
+                    }));
+                    setErrors((p) => ({ ...p, services: undefined }));
+                  }}
+                  label={svc.name}
+                />
+              ))}
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mp-desc">Description</Label>
-              <textarea
-                id="mp-desc"
-                rows={3}
-                className="w-full text-[13px] bg-surface border border-border rounded-md px-2.5 py-1.5 text-ink"
-                placeholder="What's included"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <div
-                id="mp-services-label"
-                className="text-xs font-medium text-ink-mute uppercase tracking-wider"
-              >
-                Covered services
-              </div>
-              <ServicePicker
-                id="mp-services"
-                services={serviceOptions}
-                value={serviceIds}
-                onChange={setServiceIds}
-              />
-              <div className="text-[11px] text-ink-soft">
-                Members book these free with a session; other services aren't covered. You can
-                change this later.
-              </div>
-            </div>
-            <div className="text-[11px] text-ink-soft leading-relaxed">
-              Price and interval are fixed once saved: Cashfree plans are immutable and customers
-              approve mandates for that exact amount. To re-price, create a new plan and deactivate
-              the old one.
-              {interval === 'year' &&
-                ' UPI Autopay has no yearly frequency, so yearly plans are paid by eNACH or card.'}
-              {price > 15000 &&
-                ' Above ₹15,000 per debit, UPI Autopay and card mandates need extra customer authentication each cycle.'}
-            </div>
-            {error && <div className="text-[12px] text-danger">{error}</div>}
-            <Button onClick={onCreate} disabled={create.isPending} className="w-full">
-              {create.isPending ? 'Adding…' : '+ Add plan'}
-            </Button>
-          </div>
-        </div>
+          )}
+          {errors.services ? (
+            <p id={servicesErrorId} className="text-xs font-medium text-danger">
+              {errors.services}
+            </p>
+          ) : null}
+        </fieldset>
 
-        <div className="mt-10">
-          <div className="text-[11px] uppercase tracking-wider text-ink-soft font-mono mb-3">
-            Subscribers
-          </div>
-          <div className="bg-surface border border-border rounded-xl overflow-hidden">
-            <div className="px-5 py-2.5 grid grid-cols-[1.2fr_1fr_170px_130px_90px] gap-4 text-[11px] uppercase tracking-wider text-ink-soft font-mono border-b border-border">
-              <div>Customer</div>
-              <div>Plan</div>
-              <div>Status</div>
-              <div>Next charge</div>
-              <div />
-            </div>
-            {subs.isLoading ? (
-              <div className="p-8 text-center text-[13px] text-ink-mute">Loading…</div>
-            ) : subs.data && subs.data.length > 0 ? (
-              subs.data.map((s) => (
-                <div
-                  key={s.id}
-                  className="px-5 py-3 grid grid-cols-[1.2fr_1fr_170px_130px_90px] gap-4 items-center border-t border-border first:border-t-0 hover:bg-surface-mute"
-                >
-                  <div>
-                    <a
-                      href={`/customers/${s.customerId}`}
-                      className="text-[13px] font-medium text-ink hover:underline"
-                    >
-                      {s.customerName}
-                    </a>
-                    <div className="text-[12px] text-ink-mute font-mono">
-                      {s.customerPhone ?? '—'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[13px] text-ink">{s.planName}</div>
-                    <div className="text-[12px] text-ink-mute font-mono">
-                      {formatMoney(s.amountCents, s.currency)}{' '}
-                      {formatCadence(s.interval, s.intervalCount)}
-                    </div>
-                  </div>
-                  <div>
-                    <StatusBadge status={s.status} />
-                  </div>
-                  <div className="text-[12px] text-ink-mute font-mono">
-                    {s.nextChargeAt
-                      ? new Date(s.nextChargeAt).toLocaleDateString('en-IN', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: 'numeric',
-                        })
-                      : '—'}
-                  </div>
-                  <div className="text-right">
-                    {!TERMINAL.has(s.status) && (
-                      <button
-                        type="button"
-                        className="text-[12px] text-ink-mute hover:text-danger disabled:opacity-50"
-                        disabled={cancel.isPending}
-                        onClick={() => {
-                          if (
-                            confirm(
-                              `Cancel ${s.customerName}'s ${s.planName} membership? Their mandate is revoked at Cashfree and no further debits will be made.`,
-                            )
-                          ) {
-                            cancel.mutate({ id: s.id });
-                          }
-                        }}
-                      >
-                        Cancel
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="p-12 text-center text-[13px] text-ink-mute">No subscribers yet.</div>
-            )}
-          </div>
-        </div>
-
-        <div className="mt-8 bg-surface border border-border rounded-xl p-5 max-w-[860px]">
-          <div className="text-[12px] uppercase tracking-wider font-mono text-ink-soft mb-2">
-            Subscription webhook
-          </div>
-          <div className="text-[13px] font-mono text-ink break-all">POST {webhookUrl}</div>
-          <div className="text-[12px] text-ink-mute mt-2">
-            Add this in the Cashfree dashboard (Payment Gateway → Developers → Webhooks) for
-            Subscription events. It keeps statuses, next-charge dates and payments in sync; it's
-            verified with CASHFREE_CLIENT_SECRET.
-          </div>
-        </div>
-      </fieldset>
-    </div>
+        <FormError>{mutation.error ? errorMessage(mutation.error) : null}</FormError>
+      </form>
+    </Dialog>
   );
 }

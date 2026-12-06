@@ -1,319 +1,558 @@
 'use client';
 
-// Choose where booking invoices are issued:
-//   • UdyamFlow GST invoices — built in, numbered per financial year
-//   • Zoho Books / FreshBooks — accounting integrations over OAuth
-//   • Stripe Invoicing — on the tenant's Stripe Connect account
-// Plus the tenant's GST profile and accountant exports (CSV / Tally).
+// Where booking invoices are made:
+//   UdyamFlow GST invoices (built in, numbered per financial year),
+//   Zoho Books or FreshBooks (accounting apps, connected over OAuth),
+//   Stripe Invoicing (on the business's connected Stripe account).
+// Plus the GST profile and exports for the accountant (CSV / Tally).
 
 import { GST_STATES } from '@udyamflow/api/gst';
-import { Button, buttonVariants, Input, Label } from '@udyamflow/ui';
+import {
+  Badge,
+  Button,
+  buttonVariants,
+  Card,
+  CardBody,
+  CardFooter,
+  CardHeader,
+  Checkbox,
+  cn,
+  Field,
+  FormError,
+  Input,
+  Notice,
+  Page,
+  QueryError,
+  Section,
+  Select,
+  Skeleton,
+  Switch,
+  Textarea,
+  useConfirm,
+  useToast,
+} from '@udyamflow/ui';
+import { Check } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useState } from 'react';
+import { type ReactNode, Suspense, useEffect, useRef, useState } from 'react';
+import { useWorkspace } from '@/components/app-shell/workspace-context';
 import { GstTurnoverPanel } from '@/components/invoicing/gst-turnover';
+import { SettingsPageHeader } from '@/components/settings/settings-nav';
+import { errorMessage } from '@/lib/errors';
 import { trpc } from '@/lib/trpc/react';
+import { usePageGuard } from '@/lib/use-unsaved-guard';
 
 type OAuthProvider = 'freshbooks' | 'zoho_books';
+type Provider = 'udyamflow' | 'zoho_books' | 'freshbooks' | 'stripe';
 
-const UPCOMING = [
-  {
-    name: 'QuickBooks Online',
-    blurb: 'Most-used small-business ledger in the US, UK, CA and AU.',
-  },
-  {
-    name: 'Xero',
-    blurb: 'Popular with accountants in the UK, AU and NZ.',
-  },
-];
+const PROVIDER_NAME: Record<Provider, string> = {
+  udyamflow: 'UdyamFlow GST invoices',
+  zoho_books: 'Zoho Books',
+  freshbooks: 'FreshBooks',
+  stripe: 'Stripe Invoicing',
+};
 
-const selectCls = 'h-10 w-full rounded-md border border-border bg-surface px-3 text-sm text-ink';
+const STATES = Object.entries(GST_STATES).sort((a, b) => a[1].localeCompare(b[1]));
 
 export default function InvoicingSettingsPage() {
   return (
-    <div className="px-4 sm:px-8 lg:px-12 py-8 sm:py-10 max-w-[1280px] mx-auto">
-      <div className="mb-8">
-        <div className="text-[11px] text-ink-soft uppercase tracking-wider mb-2 font-mono">
-          Settings · Invoicing
-        </div>
-        <h1 className="text-[32px] font-medium tracking-tight text-ink">Invoicing</h1>
-        <p className="text-[14px] text-ink-mute mt-2 max-w-[640px]">
-          Issue an invoice for every booking — from the bookings list, or automatically once a
-          customer pays. Use UdyamFlow's GST invoices, Stripe, or send invoices straight into your
-          accounting software.
-        </p>
+    <Page>
+      <SettingsPageHeader
+        href="/settings/invoicing"
+        description="Make an invoice for every booking, from the bookings list or automatically once a customer pays. Use UdyamFlow’s GST invoices, Stripe, or send invoices straight to your accounting app."
+        memberNote="change how invoices are made"
+      />
+      <div className="space-y-10">
+        <Suspense fallback={null}>
+          <ReturnNotice />
+        </Suspense>
+        <Providers />
+        <GstTurnoverPanel />
+        <GstProfileForm />
+        <ExportPanel />
+        <Section title="Coming soon" description="More accounting apps you'll be able to connect.">
+          <ul className="grid gap-4 sm:grid-cols-2">
+            <li>
+              <Card className="h-full">
+                <CardBody>
+                  <p className="font-medium text-ink">QuickBooks Online</p>
+                  <p className="mt-1 text-sm text-ink-mute">
+                    Used by many small businesses in the US, UK, Canada and Australia.
+                  </p>
+                </CardBody>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full">
+                <CardBody>
+                  <p className="font-medium text-ink">Xero</p>
+                  <p className="mt-1 text-sm text-ink-mute">
+                    Popular with accountants in the UK, Australia and New Zealand.
+                  </p>
+                </CardBody>
+              </Card>
+            </li>
+          </ul>
+        </Section>
       </div>
-      <Suspense fallback={null}>
-        <InvoicingSettings />
-      </Suspense>
-    </div>
+    </Page>
   );
 }
 
-function InvoicingSettings() {
-  const utils = trpc.useUtils();
-  const status = trpc.invoicing.status.useQuery();
-  const update = trpc.invoicing.updateSettings.useMutation({
-    onSuccess: () => utils.invoicing.status.invalidate(),
-  });
-  const connect = trpc.invoicing.connect.useMutation();
-  const disconnect = trpc.invoicing.disconnect.useMutation({
-    onSuccess: () => utils.invoicing.status.invalidate(),
-  });
-
+/** After coming back from Zoho Books or FreshBooks. */
+function ReturnNotice() {
   const search = useSearchParams();
-  const [flash, setFlash] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
-  useEffect(() => {
-    for (const [key, label] of [
-      ['freshbooks', 'FreshBooks'],
+  const toast = useToast();
+  const announced = useRef(false);
+  const results = (
+    [
       ['zoho', 'Zoho Books'],
-    ] as const) {
-      const v = search.get(key);
-      if (v === 'connected') setFlash({ tone: 'good', text: `${label} connected.` });
-      if (v === 'error') {
-        setFlash({
-          tone: 'bad',
-          text: `${label} connection failed: ${search.get('reason') ?? 'unknown error'}`,
-        });
-      }
+      ['freshbooks', 'FreshBooks'],
+    ] as const
+  ).map(([key, label]) => ({ label, value: search.get(key) }));
+  const connected = results.find((r) => r.value === 'connected');
+  const failed = results.find((r) => r.value === 'error');
+
+  useEffect(() => {
+    if (connected && !announced.current) {
+      announced.current = true;
+      toast.success(`${connected.label} connected`);
     }
-  }, [search]);
+  }, [connected, toast]);
 
-  const s = status.data;
-  const provider = s?.provider ?? 'none';
-  const error = update.error ?? connect.error ?? disconnect.error;
+  if (!failed) return null;
+  return (
+    <Notice tone="danger" title={`${failed.label} didn't connect`}>
+      Try connecting again. If it keeps failing, write to support and we'll look into it.
+    </Notice>
+  );
+}
 
-  async function startConnect(p: OAuthProvider) {
-    const res = await connect.mutateAsync({ provider: p });
-    window.location.assign(res.url);
-  }
+function Providers() {
+  const { isAdmin, platformStaff } = useWorkspace();
+  const utils = trpc.useUtils();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const status = trpc.invoicing.status.useQuery();
 
-  function oauthBody(p: OAuthProvider, label: string, envVars: string[]) {
-    const info = p === 'freshbooks' ? s?.freshbooks : s?.zoho;
-    if (!info?.available) return <EnvHint vars={envVars} />;
-    if (info.connected) {
-      return (
-        <div className="flex items-center gap-3 mt-3">
-          <span className="text-[12px] text-ink">{info.businessName}</span>
-          <button
-            type="button"
-            className="text-[12px] text-ink-mute hover:text-danger"
-            disabled={disconnect.isPending}
-            onClick={() => {
-              if (confirm(`Disconnect ${label}? Existing invoices stay in ${label}.`)) {
-                disconnect.mutate({ provider: p });
-              }
-            }}
-          >
-            Disconnect
-          </button>
-        </div>
+  const choose = trpc.invoicing.updateSettings.useMutation({
+    onSuccess: async (_r, vars) => {
+      await utils.invoicing.status.invalidate();
+      if (vars.provider && vars.provider !== 'none')
+        toast.success(`Invoices now made with ${PROVIDER_NAME[vars.provider]}`);
+    },
+  });
+  const auto = trpc.invoicing.updateSettings.useMutation({
+    onSuccess: async (_r, vars) => {
+      await utils.invoicing.status.invalidate();
+      toast.success(
+        vars.autoInvoice ? 'Automatic invoices turned on' : 'Automatic invoices turned off',
       );
-    }
+    },
+  });
+  const turnOff = trpc.invoicing.updateSettings.useMutation({
+    onSuccess: async () => {
+      await utils.invoicing.status.invalidate();
+      toast.success('Invoicing turned off');
+    },
+  });
+  const connect = trpc.invoicing.connect.useMutation({
+    onSuccess: (res) => window.location.assign(res.url),
+  });
+  const disconnect = trpc.invoicing.disconnect.useMutation({
+    onSuccess: async (_r, vars) => {
+      await utils.invoicing.status.invalidate();
+      toast.success(`${PROVIDER_NAME[vars.provider]} disconnected`);
+    },
+  });
+
+  if (status.error) {
     return (
-      <Button
-        className="mt-3"
-        variant="outline"
-        size="sm"
-        onClick={() => startConnect(p)}
-        disabled={connect.isPending}
-      >
-        {connect.isPending && connect.variables?.provider === p
-          ? 'Redirecting…'
-          : `Connect ${label}`}
-      </Button>
+      <QueryError
+        message={errorMessage(status.error)}
+        retrying={status.isFetching}
+        onRetry={() => void status.refetch()}
+      />
+    );
+  }
+  const s = status.data;
+  if (!s) {
+    return (
+      <div className="grid gap-4 sm:grid-cols-2" role="status" aria-label="Loading">
+        {[0, 1, 2, 3].map((i) => (
+          <Card key={i}>
+            <CardBody className="space-y-3">
+              <Skeleton className="h-5 w-40" />
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-2/3" />
+            </CardBody>
+          </Card>
+        ))}
+      </div>
     );
   }
 
-  return (
-    <div className="max-w-[860px] space-y-6">
-      {flash && (
-        <div
-          className="text-[13px] px-4 py-2.5 rounded-lg border border-border"
-          style={{ color: flash.tone === 'good' ? 'var(--accent-ink)' : 'var(--color-danger)' }}
-        >
-          {flash.text}
-        </div>
-      )}
-      {error && <div className="text-[13px] text-danger">{error.message}</div>}
+  const provider = s.provider;
+  const busy = choose.isPending || turnOff.isPending;
 
-      <div className="grid grid-cols-2 gap-4">
-        <ProviderCard
-          name="UdyamFlow GST invoices"
-          subtitle="Built in · free · recommended for India"
-          selected={provider === 'udyamflow'}
-          badge="Ready"
-          good
-          onSelect={() => update.mutate({ provider: 'udyamflow' })}
-          disabled={update.isPending}
-        >
-          <p>
-            Tax invoices (CGST/SGST or IGST) or Bills of Supply, numbered per financial year, with a
-            shareable, printable page. Fill in your GST profile below.
-          </p>
-        </ProviderCard>
+  async function onDisconnect(p: OAuthProvider) {
+    const label = PROVIDER_NAME[p];
+    const ok = await confirm({
+      title: `Disconnect ${label}?`,
+      body: `Invoices already in ${label} stay there. New invoices won't be sent to ${label} until you connect it again.`,
+      confirmLabel: `Disconnect ${label}`,
+      cancelLabel: `Keep ${label}`,
+      tone: 'danger',
+    });
+    if (ok) disconnect.mutate({ provider: p });
+  }
 
-        <ProviderCard
-          name="Zoho Books"
-          subtitle="Accounting · GST-native"
-          selected={provider === 'zoho_books'}
-          badge={
-            !s?.zoho.available ? 'Not configured' : s.zoho.connected ? 'Connected' : 'Not connected'
-          }
-          good={!!s?.zoho.connected}
-          onSelect={s?.zoho.connected ? () => update.mutate({ provider: 'zoho_books' }) : undefined}
-          disabled={update.isPending}
-        >
-          <p>
-            Contacts, GST invoices and payments land in your Zoho Books organization — ready for
-            GSTR-1 filing from Zoho.
-          </p>
-          {oauthBody('zoho_books', 'Zoho Books', ['ZOHO_CLIENT_ID', 'ZOHO_CLIENT_SECRET'])}
-        </ProviderCard>
+  async function onTurnOff() {
+    const ok = await confirm({
+      title: 'Turn off invoicing?',
+      body: 'Bookings won’t get invoices until you choose where to make them again. Invoices already made are kept.',
+      confirmLabel: 'Turn off invoicing',
+      cancelLabel: 'Keep invoicing',
+      tone: 'danger',
+    });
+    if (ok) turnOff.mutate({ provider: 'none', autoInvoice: false });
+  }
 
-        <ProviderCard
-          name="FreshBooks"
-          subtitle="Accounting · US / CA / UK"
-          selected={provider === 'freshbooks'}
-          badge={
-            !s?.freshbooks.available
-              ? 'Not configured'
-              : s.freshbooks.connected
-                ? 'Connected'
-                : 'Not connected'
-          }
-          good={!!s?.freshbooks.connected}
-          onSelect={
-            s?.freshbooks.connected ? () => update.mutate({ provider: 'freshbooks' }) : undefined
-          }
-          disabled={update.isPending}
-        >
-          <p>
-            Clients, invoices and payments sync into your FreshBooks books. Paid bookings are
-            recorded as paid; unpaid ones are emailed by FreshBooks.
-          </p>
-          {oauthBody('freshbooks', 'FreshBooks', [
-            'FRESHBOOKS_CLIENT_ID',
-            'FRESHBOOKS_CLIENT_SECRET',
-          ])}
-        </ProviderCard>
+  const notAvailable = (staffHint: string) => (
+    <>
+      <p className="mt-3">
+        Not switched on for your workspace yet. Write to support if you'd like to use it.
+      </p>
+      {platformStaff ? <p className="mt-1 text-xs text-ink-soft">Staff: {staffHint}</p> : null}
+    </>
+  );
 
-        <ProviderCard
-          name="Stripe Invoicing"
-          subtitle="Built in · global"
-          selected={provider === 'stripe'}
-          badge={
-            !s?.stripe.available ? 'Not configured' : s.stripe.ready ? 'Ready' : 'Needs Stripe'
-          }
-          good={!!s?.stripe.ready}
-          onSelect={s?.stripe.ready ? () => update.mutate({ provider: 'stripe' }) : undefined}
-          disabled={update.isPending}
-        >
-          <p>
-            Branded invoices and a hosted pay page from your connected Stripe account. Stripe
-            charges a small per-invoice fee on paid invoices.
-          </p>
-          {s?.stripe.available && !s.stripe.ready && (
-            <Link
-              href="/settings/payments"
-              className="mt-3 inline-block text-[12px] text-ink underline-offset-2 hover:underline"
-            >
-              Connect Stripe in Payments →
-            </Link>
-          )}
-        </ProviderCard>
-      </div>
-
-      <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
-        <label className="flex items-center justify-between text-[13px] text-ink">
-          <span>
-            Automatically invoice bookings when they're paid
-            <span className="block text-[12px] text-ink-mute">
-              The invoice is marked paid and emailed to the customer as a receipt.
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            checked={s?.autoInvoice ?? false}
-            disabled={provider === 'none' || update.isPending}
-            onChange={(e) => update.mutate({ autoInvoice: e.target.checked })}
-          />
-        </label>
-        {provider !== 'none' && (
-          <button
-            type="button"
-            className="text-[12px] text-ink-mute hover:text-ink"
-            disabled={update.isPending}
-            onClick={() => update.mutate({ provider: 'none', autoInvoice: false })}
+  function oauthExtras(p: OAuthProvider) {
+    const info = p === 'freshbooks' ? s!.freshbooks : s!.zoho;
+    if (!info.available) return notAvailable(`the server has no ${PROVIDER_NAME[p]} app keys.`);
+    const label = PROVIDER_NAME[p];
+    return (
+      <div className="mt-3 space-y-2">
+        {info.connected ? (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {info.businessName ? (
+              <span className="text-ink">Connected to {info.businessName}</span>
+            ) : null}
+            {isAdmin ? (
+              <Button
+                variant="danger-ghost"
+                size="sm"
+                className="min-h-11 sm:min-h-9"
+                pending={disconnect.isPending && disconnect.variables?.provider === p}
+                onClick={() => onDisconnect(p)}
+              >
+                Disconnect<span className="sr-only"> {label}</span>
+              </Button>
+            ) : null}
+          </div>
+        ) : isAdmin ? (
+          <Button
+            variant="outline"
+            pending={connect.isPending && connect.variables?.provider === p}
+            onClick={() => connect.mutate({ provider: p })}
           >
-            Turn off invoicing
-          </button>
-        )}
+            Connect {label}
+          </Button>
+        ) : null}
+        <FormError>
+          {connect.error && connect.variables?.provider === p
+            ? errorMessage(connect.error)
+            : disconnect.error && disconnect.variables?.provider === p
+              ? errorMessage(disconnect.error)
+              : null}
+        </FormError>
       </div>
+    );
+  }
 
-      <GstTurnoverPanel />
-      <GstProfileForm />
-      <ExportPanel />
+  const card = (
+    p: Provider,
+    props: { subtitle: string; badge: ReactNode; usable: boolean; children: ReactNode },
+  ) => (
+    <ProviderCard
+      name={PROVIDER_NAME[p]}
+      subtitle={props.subtitle}
+      badge={props.badge}
+      selected={provider === p}
+      onSelect={isAdmin && props.usable ? () => choose.mutate({ provider: p }) : undefined}
+      pending={choose.isPending && choose.variables?.provider === p}
+      disabled={busy}
+      error={choose.error && choose.variables?.provider === p ? errorMessage(choose.error) : null}
+    >
+      {props.children}
+    </ProviderCard>
+  );
 
-      <div>
-        <div className="text-[12px] uppercase tracking-wider font-mono text-ink-soft mb-3">
-          More integrations — coming soon
+  return (
+    <>
+      <Section title="Where invoices are made" description="Pick one. You can switch at any time.">
+        <div className="grid gap-4 sm:grid-cols-2">
+          {card('udyamflow', {
+            subtitle: 'Built in and free. Best for businesses in India.',
+            badge: (
+              <Badge tone="success" dot>
+                Ready
+              </Badge>
+            ),
+            usable: true,
+            children: (
+              <p>
+                Tax invoices (CGST and SGST, or IGST) or bills of supply, numbered per financial
+                year, each with a page you can share and print. Fill in your GST profile below.
+              </p>
+            ),
+          })}
+          {card('zoho_books', {
+            subtitle: 'Accounting app with GST built in.',
+            badge: connectionBadge(s.zoho.available, s.zoho.connected),
+            usable: s.zoho.connected,
+            children: (
+              <>
+                <p>
+                  Customers, GST invoices and payments go into your Zoho Books organisation, ready
+                  for GSTR-1 filing from Zoho.
+                </p>
+                {oauthExtras('zoho_books')}
+              </>
+            ),
+          })}
+          {card('freshbooks', {
+            subtitle: 'Accounting app for the US, Canada and UK.',
+            badge: connectionBadge(s.freshbooks.available, s.freshbooks.connected),
+            usable: s.freshbooks.connected,
+            children: (
+              <>
+                <p>
+                  Clients, invoices and payments go into FreshBooks. Paid bookings are recorded as
+                  paid; FreshBooks emails unpaid ones.
+                </p>
+                {oauthExtras('freshbooks')}
+              </>
+            ),
+          })}
+          {card('stripe', {
+            subtitle: 'Built in, for payments outside India.',
+            badge: !s.stripe.available ? (
+              <Badge>Not available</Badge>
+            ) : s.stripe.ready ? (
+              <Badge tone="success" dot>
+                Ready
+              </Badge>
+            ) : (
+              <Badge tone="warning">Connect Stripe first</Badge>
+            ),
+            usable: s.stripe.ready,
+            children: (
+              <>
+                <p>
+                  Branded invoices with an online pay page, from your connected Stripe account.
+                  Stripe charges a small fee on each paid invoice.
+                </p>
+                {!s.stripe.available ? (
+                  notAvailable('the server has no Stripe keys.')
+                ) : !s.stripe.ready ? (
+                  <Link
+                    href="/settings/payments"
+                    className={cn(buttonVariants({ variant: 'link' }), 'mt-3 min-h-11')}
+                  >
+                    Connect Stripe in Payments
+                  </Link>
+                ) : null}
+              </>
+            ),
+          })}
         </div>
-        <div className="grid grid-cols-2 gap-4">
-          {UPCOMING.map((u) => (
-            <div key={u.name} className="bg-surface border border-border rounded-xl p-4 opacity-70">
-              <div className="text-[14px] font-medium text-ink">{u.name}</div>
-              <div className="text-[12px] text-ink-mute mt-1">{u.blurb}</div>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
+      </Section>
+
+      <Card>
+        <CardBody className="space-y-3">
+          <Switch
+            checked={s.autoInvoice}
+            disabled={!isAdmin || provider === 'none' || auto.isPending || busy}
+            onCheckedChange={(v) => auto.mutate({ autoInvoice: v })}
+            label="Invoice bookings automatically when they're paid"
+            description={
+              provider === 'none'
+                ? 'Choose where invoices are made first.'
+                : 'The invoice is marked paid and emailed to the customer as a receipt.'
+            }
+          />
+          <FormError>{auto.error ? errorMessage(auto.error) : null}</FormError>
+        </CardBody>
+        {isAdmin && provider !== 'none' ? (
+          <CardFooter className="justify-start">
+            <Button
+              variant="danger-ghost"
+              pending={turnOff.isPending}
+              disabled={choose.isPending}
+              onClick={onTurnOff}
+            >
+              Turn off invoicing
+            </Button>
+            <FormError className="basis-full">
+              {turnOff.error ? errorMessage(turnOff.error) : null}
+            </FormError>
+          </CardFooter>
+        ) : null}
+      </Card>
+    </>
   );
 }
 
+function connectionBadge(available: boolean, connected: boolean) {
+  if (!available) return <Badge>Not available</Badge>;
+  if (connected)
+    return (
+      <Badge tone="success" dot>
+        Connected
+      </Badge>
+    );
+  return <Badge>Not connected</Badge>;
+}
+
+type ProviderCardProps = {
+  name: string;
+  subtitle: string;
+  badge: ReactNode;
+  selected: boolean;
+  onSelect?: () => void;
+  pending: boolean;
+  disabled: boolean;
+  error: string | null;
+  children: ReactNode;
+};
+
+function ProviderCard({
+  name,
+  subtitle,
+  badge,
+  selected,
+  onSelect,
+  pending,
+  disabled,
+  error,
+  children,
+}: ProviderCardProps) {
+  return (
+    <Card className={selected ? 'flex flex-col border-ink' : 'flex flex-col'}>
+      <CardHeader title={name} description={subtitle} actions={badge} />
+      <CardBody className="flex-1 text-sm text-ink-mute">{children}</CardBody>
+      {selected || onSelect ? (
+        <CardFooter className="justify-start">
+          {selected ? (
+            <span className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-success sm:min-h-10">
+              <Check aria-hidden className="size-4" />
+              Invoices are made here
+            </span>
+          ) : (
+            <Button variant="outline" pending={pending} disabled={disabled} onClick={onSelect}>
+              Use {name}
+            </Button>
+          )}
+          <FormError className="basis-full">{error}</FormError>
+        </CardFooter>
+      ) : null}
+    </Card>
+  );
+}
+
+type Profile = {
+  gstRegistered: boolean;
+  gstin: string;
+  legalName: string;
+  stateCode: string;
+  billingAddress: string;
+  invoicePrefix: string;
+};
+
+const GSTIN = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+
 function GstProfileForm() {
-  const utils = trpc.useUtils();
   const profile = trpc.invoicing.gstProfile.useQuery();
+  return (
+    <Section
+      id="gst-profile"
+      title="GST profile"
+      description="Printed on UdyamFlow invoices and used for Zoho Books. Not registered for GST? Leave it unticked and you'll issue bills of supply. Registration is needed above ₹20 lakh turnover for services in most states."
+    >
+      {profile.error ? (
+        <QueryError
+          message={errorMessage(profile.error)}
+          retrying={profile.isFetching}
+          onRetry={() => void profile.refetch()}
+        />
+      ) : !profile.data ? (
+        <Card>
+          <CardBody className="space-y-4" role="status" aria-label="Loading">
+            <Skeleton className="h-5 w-48" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-20 w-full" />
+          </CardBody>
+        </Card>
+      ) : (
+        <GstProfileEditor
+          initial={{
+            gstRegistered: profile.data.gstRegistered,
+            gstin: profile.data.gstin ?? '',
+            legalName: profile.data.legalName ?? '',
+            stateCode: profile.data.stateCode ?? '',
+            billingAddress: profile.data.billingAddress ?? '',
+            invoicePrefix: profile.data.invoicePrefix,
+          }}
+        />
+      )}
+    </Section>
+  );
+}
+
+function GstProfileEditor({ initial }: { initial: Profile }) {
+  const { isAdmin } = useWorkspace();
+  const utils = trpc.useUtils();
+  const toast = useToast();
+  const [f, setF] = useState(initial);
+  const [saved, setSaved] = useState(initial);
+  const [errors, setErrors] = useState<{ legalName?: string; gstin?: string }>({});
+  const legalRef = useRef<HTMLInputElement>(null);
+  const gstinRef = useRef<HTMLInputElement>(null);
+  const dirty = (Object.keys(f) as (keyof Profile)[]).some((k) => f[k] !== saved[k]);
+  usePageGuard(dirty);
+
   const save = trpc.invoicing.updateGstProfile.useMutation({
-    onSuccess: () => {
-      utils.invoicing.gstProfile.invalidate();
-      setSaved(true);
+    onSuccess: async () => {
+      setSaved(f);
+      await utils.invoicing.gstProfile.invalidate();
+      await utils.invoicing.gstTurnover.invalidate();
+      toast.success('GST profile saved');
     },
   });
-  const [saved, setSaved] = useState(false);
-  const [f, setF] = useState({
-    gstRegistered: false,
-    gstin: '',
-    legalName: '',
-    stateCode: '',
-    billingAddress: '',
-    invoicePrefix: 'INV',
-  });
-  useEffect(() => {
-    const p = profile.data;
-    if (!p) return;
-    setF({
-      gstRegistered: p.gstRegistered,
-      gstin: p.gstin ?? '',
-      legalName: p.legalName ?? '',
-      stateCode: p.stateCode ?? '',
-      billingAddress: p.billingAddress ?? '',
-      invoicePrefix: p.invoicePrefix,
-    });
-  }, [profile.data]);
 
-  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => {
-    setSaved(false);
-    setF((p) => ({ ...p, [k]: e.target.value }));
-  };
+  const set =
+    (k: 'gstin' | 'legalName' | 'stateCode' | 'billingAddress' | 'invoicePrefix') =>
+    (e: { target: { value: string } }) => {
+      const value = e.target.value;
+      setF((p) => ({ ...p, [k]: value }));
+      if (k === 'gstin' || k === 'legalName') setErrors((p) => ({ ...p, [k]: undefined }));
+    };
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
+    const found: typeof errors = {};
+    const legal = f.legalName.trim();
+    if (legal && legal.length < 2) found.legalName = 'Enter at least 2 letters, or leave it empty.';
+    if (f.gstRegistered && !GSTIN.test(f.gstin.trim().toUpperCase()))
+      found.gstin = 'Enter your 15-character GSTIN, like 27AAPFU0939F1ZV.';
+    setErrors(found);
+    if (found.legalName) return legalRef.current?.focus();
+    if (found.gstin) return gstinRef.current?.focus();
     save.mutate({
       gstRegistered: f.gstRegistered,
       gstin: f.gstRegistered && f.gstin.trim() ? f.gstin.trim() : null,
-      legalName: f.legalName.trim() || null,
+      legalName: legal || null,
       stateCode: f.stateCode || null,
       billingAddress: f.billingAddress.trim() || null,
       invoicePrefix: f.invoicePrefix,
@@ -321,100 +560,108 @@ function GstProfileForm() {
   }
 
   return (
-    <form onSubmit={submit} className="bg-surface border border-border rounded-xl p-5 space-y-4">
-      <div>
-        <div className="text-[15px] font-medium text-ink">GST profile</div>
-        <div className="text-[12px] text-ink-mute mt-1">
-          Printed on UdyamFlow invoices and used for Zoho Books. Not registered? Leave GST off —
-          you'll issue Bills of Supply (registration is required above ₹20 lakh turnover for
-          services in most states).
-        </div>
-      </div>
-      <label className="flex items-center gap-2 text-[13px] text-ink">
-        <input
-          type="checkbox"
-          checked={f.gstRegistered}
-          onChange={(e) => {
-            setSaved(false);
-            setF((p) => ({ ...p, gstRegistered: e.target.checked }));
-          }}
-        />
-        GST-registered
-      </label>
-      <div className="grid grid-cols-2 gap-3">
-        <div className="space-y-1.5">
-          <Label htmlFor="gst-legal">Legal / trade name</Label>
-          <Input id="gst-legal" value={f.legalName} onChange={set('legalName')} />
-        </div>
-        {f.gstRegistered ? (
-          <div className="space-y-1.5">
-            <Label htmlFor="gst-gstin">GSTIN</Label>
-            <Input
-              id="gst-gstin"
-              value={f.gstin}
-              onChange={set('gstin')}
-              placeholder="27AAPFU0939F1ZV"
+    <Card>
+      <form noValidate onSubmit={submit}>
+        <fieldset disabled={!isAdmin} className="min-w-0">
+          <legend className="sr-only">GST profile</legend>
+          <CardBody className="space-y-4">
+            <Checkbox
+              checked={f.gstRegistered}
+              onCheckedChange={(v) => {
+                setF((p) => ({ ...p, gstRegistered: v }));
+                setErrors((p) => ({ ...p, gstin: undefined }));
+              }}
+              label="We're registered for GST"
+              description="Invoices then charge GST and show your GSTIN."
             />
-          </div>
-        ) : (
-          <div className="space-y-1.5">
-            <Label htmlFor="gst-state">State</Label>
-            <select
-              id="gst-state"
-              className={selectCls}
-              value={f.stateCode}
-              onChange={set('stateCode')}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Legal or trade name" optional error={errors.legalName}>
+                <Input
+                  ref={legalRef}
+                  autoComplete="organization"
+                  value={f.legalName}
+                  onChange={set('legalName')}
+                />
+              </Field>
+              {f.gstRegistered ? (
+                <Field
+                  label="GSTIN"
+                  required
+                  error={errors.gstin}
+                  hint="Your state is taken from it."
+                >
+                  <Input
+                    ref={gstinRef}
+                    autoCapitalize="characters"
+                    placeholder="27AAPFU0939F1ZV"
+                    value={f.gstin}
+                    onChange={set('gstin')}
+                  />
+                </Field>
+              ) : (
+                <Field label="State">
+                  <Select value={f.stateCode} onChange={set('stateCode')}>
+                    <option value="">Outside India, or not needed</option>
+                    {STATES.map(([code, name]) => (
+                      <option key={code} value={code}>
+                        {name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
+            </div>
+            <Field label="Billing address" optional>
+              <Textarea
+                rows={2}
+                autoComplete="street-address"
+                value={f.billingAddress}
+                onChange={set('billingAddress')}
+              />
+            </Field>
+            <Field
+              label="Invoice number prefix"
+              hint="Up to 4 letters, like INV. Invoice numbers start with it."
+              className="max-w-xs"
             >
-              <option value="">Outside India / not applicable</option>
-              {Object.entries(GST_STATES).map(([code, name]) => (
-                <option key={code} value={code}>
-                  {code} · {name}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-      </div>
-      <div className="space-y-1.5">
-        <Label htmlFor="gst-addr">Billing address</Label>
-        <textarea
-          id="gst-addr"
-          rows={2}
-          className="w-full text-[13px] bg-surface border border-border rounded-md px-2.5 py-1.5 text-ink"
-          value={f.billingAddress}
-          onChange={set('billingAddress')}
-        />
-      </div>
-      <div className="w-40 space-y-1.5">
-        <Label htmlFor="gst-prefix">Invoice prefix</Label>
-        <Input
-          id="gst-prefix"
-          maxLength={4}
-          value={f.invoicePrefix}
-          onChange={set('invoicePrefix')}
-        />
-      </div>
-      {save.error && <div className="text-[12px] text-danger">{save.error.message}</div>}
-      <div className="flex items-center gap-3">
-        <Button type="submit" size="sm" disabled={save.isPending}>
-          {save.isPending ? 'Saving…' : 'Save GST profile'}
-        </Button>
-        {saved && <span className="text-[12px] text-ink-mute">Saved.</span>}
-      </div>
-      <div className="text-[11px] text-ink-soft">
-        Set each service's SAC code and GST rate in Settings → Services. Prices are treated as
-        GST-inclusive.
-      </div>
-    </form>
+              <Input maxLength={4} value={f.invoicePrefix} onChange={set('invoicePrefix')} />
+            </Field>
+            <p className="text-sm text-ink-mute">
+              Set each service's SAC code and GST rate in{' '}
+              <Link href="/settings/services" className="text-ink underline underline-offset-4">
+                Services
+              </Link>
+              . Prices include GST.
+            </p>
+            <FormError>{save.error ? errorMessage(save.error) : null}</FormError>
+          </CardBody>
+          {isAdmin ? (
+            <CardFooter className="justify-start">
+              <Button type="submit" pending={save.isPending}>
+                Save GST profile
+              </Button>
+            </CardFooter>
+          ) : null}
+        </fieldset>
+      </form>
+    </Card>
   );
 }
 
-// Current Indian financial year as default export window.
+// Start of the current Indian financial year (1 April).
 function fyStart(): string {
   const now = new Date();
   const y = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
   return `${y}-04-01`;
 }
+
+const LEDGER_LABEL = {
+  sales: 'Sales ledger',
+  cgst: 'CGST ledger',
+  sgst: 'SGST ledger',
+  igst: 'IGST ledger',
+  receipts: 'Payments received into',
+} as const;
 
 function ExportPanel() {
   const [from, setFrom] = useState(fyStart());
@@ -427,6 +674,8 @@ function ExportPanel() {
     receipts: 'Payment Gateway',
   });
   const [showLedgers, setShowLedgers] = useState(false);
+  const rangeError =
+    !from || !to ? 'Pick both dates.' : from > to ? 'Pick an end date after the start date.' : null;
 
   const href = (format: 'csv' | 'tally') => {
     const q = new URLSearchParams({ format, from, to, ...(format === 'tally' ? ledgers : {}) });
@@ -434,128 +683,69 @@ function ExportPanel() {
   };
 
   return (
-    <div className="bg-surface border border-border rounded-xl p-5 space-y-4">
-      <div>
-        <div className="text-[15px] font-medium text-ink">Export for your accountant</div>
-        <div className="text-[12px] text-ink-mute mt-1">
-          CSV with GST columns (for GSTR-1 / Excel), or Tally XML to import into TallyPrime via
-          Gateway of Tally → Import → Transactions.
-        </div>
-      </div>
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="space-y-1.5">
-          <Label htmlFor="ex-from">From</Label>
-          <Input id="ex-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="ex-to">To</Label>
-          <Input id="ex-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-        </div>
-        <a href={href('csv')} className={buttonVariants({ variant: 'outline' })}>
-          Download CSV
-        </a>
-        <a href={href('tally')} className={buttonVariants({ variant: 'outline' })}>
-          Download Tally XML
-        </a>
-      </div>
-      <button
-        type="button"
-        className="text-[12px] text-ink-mute hover:text-ink"
-        onClick={() => setShowLedgers((v) => !v)}
-      >
-        {showLedgers ? 'Hide' : 'Edit'} Tally ledger names
-      </button>
-      {showLedgers && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {(Object.keys(ledgers) as (keyof typeof ledgers)[]).map((k) => (
-            <div key={k} className="space-y-1.5">
-              <Label htmlFor={`led-${k}`}>
-                {k === 'receipts' ? 'Payments received into' : `${k.toUpperCase()} ledger`}
-              </Label>
-              <Input
-                id={`led-${k}`}
-                value={ledgers[k]}
-                onChange={(e) => setLedgers((p) => ({ ...p, [k]: e.target.value }))}
-              />
-            </div>
-          ))}
-          <div className="sm:col-span-3 text-[11px] text-ink-soft">
-            These ledgers must already exist in Tally. Customer ledgers are created under Sundry
-            Debtors automatically.
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ProviderCard({
-  name,
-  subtitle,
-  selected,
-  badge,
-  good,
-  onSelect,
-  disabled,
-  children,
-}: {
-  name: string;
-  subtitle: string;
-  selected: boolean;
-  badge: string;
-  good: boolean;
-  onSelect?: () => void;
-  disabled?: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <div
-      className="bg-surface border rounded-xl p-5"
-      style={{ borderColor: selected ? 'var(--accent)' : 'var(--color-border)' }}
+    <Section
+      title="Export for your accountant"
+      description="A CSV with GST columns for GSTR-1 or Excel, or a Tally XML file. In TallyPrime, import it from Gateway of Tally, then Import, then Transactions."
     >
-      <div className="flex items-center justify-between mb-1">
-        <div className="text-[15px] font-medium text-ink">{name}</div>
-        <span
-          className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded"
-          style={{
-            background: good ? 'var(--accent-soft)' : 'var(--color-surface-mute)',
-            color: good ? 'var(--accent-ink)' : 'var(--color-ink-mute)',
-          }}
-        >
-          {badge}
-        </span>
-      </div>
-      <div className="text-[12px] text-ink-mute">{subtitle}</div>
-      <div className="text-[13px] text-ink-mute mt-3">{children}</div>
-      <div className="mt-4">
-        {selected ? (
-          <span className="text-[12px] font-medium" style={{ color: 'var(--accent-ink)' }}>
-            ✓ Issuing invoices here
-          </span>
-        ) : (
-          <Button variant="ghost" size="sm" onClick={onSelect} disabled={!onSelect || disabled}>
-            Use for invoices
-          </Button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function EnvHint({ vars }: { vars: string[] }) {
-  return (
-    <div className="mt-3 text-[12px] text-ink-mute">
-      Set in your environment:
-      <div className="mt-1 flex flex-wrap gap-1.5">
-        {vars.map((v) => (
-          <span
-            key={v}
-            className="text-[11px] px-2 py-0.5 rounded font-mono bg-surface-mute text-ink"
+      <Card>
+        <CardBody className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="From">
+              <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+            </Field>
+            <Field label="To" error={rangeError}>
+              <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+            </Field>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {rangeError ? (
+              <>
+                <Button variant="outline" disabled>
+                  Download CSV
+                </Button>
+                <Button variant="outline" disabled>
+                  Download Tally XML
+                </Button>
+              </>
+            ) : (
+              <>
+                <a href={href('csv')} className={buttonVariants({ variant: 'outline' })}>
+                  Download CSV
+                </a>
+                <a href={href('tally')} className={buttonVariants({ variant: 'outline' })}>
+                  Download Tally XML
+                </a>
+              </>
+            )}
+          </div>
+          <Button
+            variant="link"
+            className="min-h-11"
+            aria-expanded={showLedgers}
+            onClick={() => setShowLedgers((v) => !v)}
           >
-            {v}
-          </span>
-        ))}
-      </div>
-    </div>
+            {showLedgers ? 'Hide Tally ledger names' : 'Change Tally ledger names'}
+          </Button>
+          {showLedgers ? (
+            <div className="space-y-3">
+              <div className="grid gap-4 sm:grid-cols-2">
+                {(Object.keys(ledgers) as (keyof typeof ledgers)[]).map((k) => (
+                  <Field key={k} label={LEDGER_LABEL[k]}>
+                    <Input
+                      value={ledgers[k]}
+                      onChange={(e) => setLedgers((p) => ({ ...p, [k]: e.target.value }))}
+                    />
+                  </Field>
+                ))}
+              </div>
+              <p className="text-sm text-ink-mute">
+                These ledgers must already exist in Tally. Customer ledgers are made under Sundry
+                Debtors for you.
+              </p>
+            </div>
+          ) : null}
+        </CardBody>
+      </Card>
+    </Section>
   );
 }

@@ -1,26 +1,33 @@
 'use client';
 
-import { trpc } from '@/lib/trpc/react';
+import { Notice } from '@udyamflow/ui';
+import { useWorkspace } from './workspace-context';
 
-// Role of the signed-in user in the active workspace. The server enforces
-// owner/admin-only mutations regardless — this only hides controls members
-// can't use. While loading we assume admin so owners don't see UI flash away.
+// Role of the signed-in user in the active workspace, resolved on the server
+// (see app/(app)/layout.tsx). The server enforces owner/admin-only
+// mutations regardless — this only decides which controls to show.
 export function useActiveRole() {
-  const membership = trpc.auth.activeMembership.useQuery(undefined, { staleTime: 60_000 });
-  const role = membership.data?.role ?? null;
+  const w = useWorkspace();
   return {
-    role,
-    organizationId: membership.data?.organizationId ?? null,
-    isAdmin: role === 'owner' || role === 'admin',
-    isLoading: membership.isLoading,
+    role: w.role,
+    organizationId: w.organizationId,
+    isAdmin: w.isAdmin,
+    isLoading: false,
   };
 }
 
-export function MemberNote({ what = 'change these settings' }: { what?: string }) {
+/** Shown to members in place of forms only owners and admins can use. */
+export function MemberNote({
+  what = 'change these settings',
+  className,
+}: {
+  what?: string;
+  className?: string;
+}) {
   return (
-    <div className="mb-6 bg-surface border border-border rounded-md px-3 py-2 text-[12px] text-ink-mute max-w-[640px]">
-      You're a member of this workspace — only owners and admins can {what}. Ask an admin if
-      something needs updating.
-    </div>
+    <Notice title="Only owners and admins can change this" className={className}>
+      You're a member of this workspace, so you can see this page but not {what}. Ask an owner or
+      admin if something needs updating.
+    </Notice>
   );
 }

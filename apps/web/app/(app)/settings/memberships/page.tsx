@@ -1,6 +1,6 @@
-// Recurring memberships billed via Cashfree Subscriptions (UPI Autopay /
-// eNACH / card mandates). Server wrapper so the "Not configured" hint
-// reflects the deployed env, like the payments page.
+// Memberships: recurring plans paid by automatic payments through Cashfree
+// Subscriptions (UPI Autopay, eNACH or card). A server wrapper so "switched
+// on" reflects the deployed configuration, like the payments page.
 
 import { db, schema } from '@udyamflow/db';
 import { env } from '@udyamflow/env/next';
@@ -9,10 +9,7 @@ import { MembershipsSettings } from '@/components/memberships/memberships-settin
 import { getActiveOrgId } from '@/lib/auth-server';
 
 export default async function MembershipsSettingsPage() {
-  const missing = [
-    !env.CASHFREE_CLIENT_ID && 'CASHFREE_CLIENT_ID',
-    !env.CASHFREE_CLIENT_SECRET && 'CASHFREE_CLIENT_SECRET',
-  ].filter(Boolean) as string[];
+  const paymentsReady = !!env.CASHFREE_CLIENT_ID && !!env.CASHFREE_CLIENT_SECRET;
 
   const orgId = await getActiveOrgId();
   const [org] = orgId
@@ -24,7 +21,7 @@ export default async function MembershipsSettingsPage() {
 
   return (
     <MembershipsSettings
-      missingEnv={missing}
+      paymentsReady={paymentsReady}
       webhookUrl={`${env.NEXT_PUBLIC_APP_URL}/api/payments/cashfree/subscriptions/webhook`}
       publicUrl={org ? `${env.NEXT_PUBLIC_APP_URL}/book/${org.slug}/memberships` : null}
     />
