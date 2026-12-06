@@ -72,6 +72,8 @@ catalog:
   "@tanstack/react-query": 5.100.5
   superjson: 2.2.6
   zod: 4.3.6
+  # Typed errors, Layers, retry/timeout for outbound I/O (packages/api, notifications).
+  effect: 4.1.5
 
   # Tooling
   typescript: 6.0.3

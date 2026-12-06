@@ -16,7 +16,8 @@
     "check-types": "tsgo --noEmit"
   },
   "dependencies": {
-    "@udyamflow/env": "workspace:*"
+    "@udyamflow/env": "workspace:*",
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",

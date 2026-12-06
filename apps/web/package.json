@@ -26,6 +26,7 @@
     "@udyamflow/ui": "workspace:*",
     "better-auth": "catalog:",
     "drizzle-orm": "catalog:",
+    "lucide-react": "catalog:",
     "next": "catalog:",
     "next-themes": "catalog:",
     "react": "catalog:",
