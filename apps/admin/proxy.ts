@@ -2,7 +2,8 @@ import { type NextRequest, NextResponse } from 'next/server';
 
 // Cheap cookie check so signed-out visitors never hit the staff pages. The
 // real gate (session + `user.role === 'admin'`) runs server-side in
-// app/dashboard/layout.tsx and again in the tRPC admin router.
+// app/(staff)/layout.tsx, again in each page and server action, and in the
+// tRPC admin router.
 const SESSION_COOKIE_NAMES = ['better-auth.session_token', '__Secure-better-auth.session_token'];
 
 export function proxy(req: NextRequest) {

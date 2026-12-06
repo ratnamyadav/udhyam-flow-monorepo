@@ -32,6 +32,9 @@ export const designColors = {
     brandSoft: '#FFF1D6',
     onBrand: '#1B1F4B',
     focus: '#1B1F4B',
+    // Status icons on an ink surface (toasts): the opposite mode's tones.
+    onInkSuccess: '#5CC28C',
+    onInkDanger: '#F27D75',
   },
   dark: {
     bg: '#0F1230',
@@ -53,6 +56,8 @@ export const designColors = {
     brandSoft: '#3A2F1C',
     onBrand: '#1B1F4B',
     focus: '#FFC14D',
+    onInkSuccess: '#1D7548',
+    onInkDanger: '#C0352E',
   },
 } as const;
 

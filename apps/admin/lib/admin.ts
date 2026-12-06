@@ -3,8 +3,9 @@ import { auth } from '@udyamflow/auth';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 
-// Staff gate for admin pages *and* server actions — actions are public
-// POST endpoints, so each one must re-check, not rely on the page.
+// Staff gate for server actions. Actions are public POST endpoints, so each
+// one must re-check, not rely on the page that rendered the form. Non-staff
+// are sent to /dashboard, which shows the "staff only" page.
 export async function requireAdmin() {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) redirect('/sign-in');
@@ -17,6 +18,7 @@ export async function requireAdmin() {
 export function rupeesToPaise(raw: FormDataEntryValue | null): number | null {
   const s = String(raw ?? '')
     .replace(/,/g, '')
+    .replace(/^₹/, '')
     .trim();
   if (s === '') return null;
   const n = Number(s);

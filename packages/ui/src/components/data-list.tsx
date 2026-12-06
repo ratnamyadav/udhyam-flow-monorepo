@@ -94,7 +94,13 @@ export function DataList<T>({
                   className="absolute inset-0 z-0 cursor-pointer"
                 />
               ) : null}
-              <div className="contents [&>*]:relative [&>*]:z-[1] [&>*]:pointer-events-none max-md:[&>*:first-child]:basis-full">
+              <div
+                className={cn(
+                  'contents [&>*]:relative [&>*]:z-[1] max-md:[&>*:first-child]:basis-full',
+                  onRowClick &&
+                    '[&>*]:pointer-events-none [&_a]:pointer-events-auto [&_button]:pointer-events-auto [&_input]:pointer-events-auto',
+                )}
+              >
                 {cells}
               </div>
               {actions ? (

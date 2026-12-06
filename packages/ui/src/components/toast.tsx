@@ -84,8 +84,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 aria-hidden
                 className={cn(
                   'mt-0.5 size-4 shrink-0',
-                  t.tone === 'success' && 'text-[#7BE0A8]',
-                  t.tone === 'error' && 'text-[#FF9C94]',
+                  t.tone === 'success' && 'text-on-ink-success',
+                  t.tone === 'error' && 'text-on-ink-danger',
                   t.tone === 'info' && 'text-brand',
                 )}
               />

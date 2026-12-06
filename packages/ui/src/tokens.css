@@ -20,6 +20,8 @@
   --color-brand-soft: #fff1d6;
   --color-on-brand: #1b1f4b;
   --color-focus: #1b1f4b;
+  --color-on-ink-success: #5cc28c;
+  --color-on-ink-danger: #f27d75;
   --text-xs: 0.75rem;
   --text-xs--line-height: 1.5;
   --text-sm: 0.875rem;
@@ -66,4 +68,6 @@
   --color-brand-soft: #3a2f1c;
   --color-on-brand: #1b1f4b;
   --color-focus: #ffc14d;
+  --color-on-ink-success: #1d7548;
+  --color-on-ink-danger: #c0352e;
 }
