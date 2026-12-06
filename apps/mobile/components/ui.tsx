@@ -208,15 +208,18 @@ export function TextButton({
 export function Card({
   children,
   padded = true,
+  selected = false,
   className = '',
 }: {
   children: ReactNode;
   padded?: boolean;
+  /** Ink edge for the picked item in a master-detail list. */
+  selected?: boolean;
   className?: string;
 }) {
   return (
     <View
-      className={`bg-surface border border-border rounded-container overflow-hidden ${
+      className={`bg-surface border ${selected ? 'border-ink' : 'border-border'} rounded-container overflow-hidden ${
         padded ? 'p-4' : ''
       } ${className}`}
     >
@@ -238,6 +241,7 @@ export function ListRow({
   accessibilityHint,
   role = 'button',
   dim = false,
+  selected,
 }: {
   title: string;
   subtitle?: string | null;
@@ -251,6 +255,8 @@ export function ListRow({
   accessibilityHint?: string;
   role?: 'button' | 'link';
   dim?: boolean;
+  /** Set (true or false) when the row picks an item in a master-detail list. */
+  selected?: boolean;
 }) {
   const body = (
     <>
@@ -276,7 +282,7 @@ export function ListRow({
   );
   const cls = `min-h-11 px-4 py-3 flex-row items-center gap-3 ${divider ? 'border-t border-border' : ''} ${
     dim ? 'opacity-60' : ''
-  }`;
+  } ${selected ? 'bg-surface-mute' : ''}`;
   if (!onPress) {
     return (
       <View className={cls} accessible accessibilityLabel={accessibilityLabel}>
@@ -289,6 +295,7 @@ export function ListRow({
       accessibilityRole={role}
       accessibilityLabel={accessibilityLabel ?? [title, subtitle, meta].filter(Boolean).join(', ')}
       accessibilityHint={accessibilityHint}
+      accessibilityState={selected === undefined ? undefined : { selected }}
       onPress={onPress}
       className={`${cls} active:bg-surface-mute`}
     >

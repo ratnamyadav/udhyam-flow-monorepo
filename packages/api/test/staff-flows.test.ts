@@ -253,6 +253,59 @@ describe('booking.markPaid', () => {
   });
 });
 
+describe('booking.undoMarkPaid', () => {
+  it('puts a just-recorded desk payment back to unpaid, once', async () => {
+    const f = await seedOrg(db);
+    const serviceId = await addService(db, f.orgId, { priceCents: 50_000 });
+    const { start } = slotOn(f, 2, '10:00');
+    const { id } = await staffBook(f, start, { serviceId });
+    const caller = userCaller(db, f.ownerId, f.orgId);
+    await caller.booking.markPaid({ id, method: 'cash' });
+    await caller.booking.undoMarkPaid({ id });
+    const [row] = await db.select().from(schema.booking).where(eq(schema.booking.id, id));
+    expect(row).toMatchObject({
+      paymentStatus: 'unpaid',
+      paymentProvider: null,
+      paymentId: null,
+      paidAt: null,
+    });
+    await expect(caller.booking.undoMarkPaid({ id })).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    // And it can be recorded again afterwards.
+    await caller.booking.markPaid({ id, method: 'upi' });
+  });
+
+  it('refuses after the undo window and for online payments', async () => {
+    const f = await seedOrg(db);
+    const serviceId = await addService(db, f.orgId, { priceCents: 50_000 });
+    const caller = userCaller(db, f.ownerId, f.orgId);
+    const late = await staffBook(f, slotOn(f, 2, '11:00').start, { serviceId });
+    await caller.booking.markPaid({ id: late.id, method: 'cash' });
+    await db
+      .update(schema.booking)
+      .set({ paidAt: new Date(Date.now() - 20 * 60_000) })
+      .where(eq(schema.booking.id, late.id));
+    await expect(caller.booking.undoMarkPaid({ id: late.id })).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+
+    const online = await staffBook(f, slotOn(f, 2, '12:00').start, { serviceId });
+    await db
+      .update(schema.booking)
+      .set({
+        paymentStatus: 'paid',
+        paymentProvider: 'cashfree',
+        paymentId: 'cf_1',
+        paidAt: new Date(),
+      })
+      .where(eq(schema.booking.id, online.id));
+    await expect(caller.booking.undoMarkPaid({ id: online.id })).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+  });
+});
+
 describe('booking.list filters', () => {
   it('filters by search, payment status and status set, and sorts ascending', async () => {
     const f = await seedOrg(db);

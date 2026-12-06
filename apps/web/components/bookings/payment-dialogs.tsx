@@ -50,10 +50,19 @@ export function TakePaymentDialog({
   const toast = useToast();
   const [method, setMethod] = useState<Method>('cash');
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const undo = trpc.booking.undoMarkPaid.useMutation({
+    onSuccess: async () => {
+      await utils.booking.invalidate();
+      toast.success('Payment removed. The booking is unpaid again');
+    },
+    onError: (err) => toast.error(errorMessage(err)),
+  });
   const markPaid = trpc.booking.markPaid.useMutation({
     onSuccess: async () => {
       await utils.booking.invalidate();
-      toast.success(`Payment recorded: ${amount} ${METHOD_WORDS[method]}`);
+      toast.success(`Payment recorded: ${amount} ${METHOD_WORDS[method]}`, {
+        action: { label: 'Undo', onClick: () => undo.mutate({ id: booking.id }) },
+      });
       onClose();
     },
   });

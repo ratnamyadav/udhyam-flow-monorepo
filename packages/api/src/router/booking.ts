@@ -412,6 +412,9 @@ async function bookableForManaged(db: Db, booking: ManagedBooking): Promise<Book
 
 const bookingStatus = z.enum(BOOKING_STATUSES);
 
+// How long after recording a desk payment staff can undo it.
+const UNDO_MARK_PAID_MS = 15 * 60 * 1000;
+
 export const bookingRouter = router({
   listSlots: publicProcedure
     .input(
@@ -1268,6 +1271,70 @@ export const bookingRouter = router({
       }
       await syncInvoicePayment(ctx.db, booking.id);
       return { ok: true as const, paymentStatus: 'paid' as const };
+    }),
+
+  // Undo for markPaid: a desk payment recorded by mistake, caught right away.
+  // Only the synthetic offline payment, only for a short window, and not once
+  // the payment has gone into a third-party accounting tool (that needs a
+  // correction there, which we can't make cleanly).
+  undoMarkPaid: tenantProcedure
+    .input(z.object({ id: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const booking = await loadOwned(ctx, input.id);
+      const offlineId = `offline_${booking.id}`;
+      if (
+        booking.paymentStatus !== 'paid' ||
+        booking.paymentId !== offlineId ||
+        !booking.paidAt ||
+        booking.paidAt.getTime() < Date.now() - UNDO_MARK_PAID_MS
+      ) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'This payment can no longer be undone here. Refund it or adjust it in your books.',
+        });
+      }
+      const [inv] = await ctx.db
+        .select({ provider: schema.invoice.provider, status: schema.invoice.status })
+        .from(schema.invoice)
+        .where(eq(schema.invoice.bookingId, booking.id));
+      if (inv && inv.provider !== 'udyamflow' && inv.status === 'paid') {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'This payment is already recorded in your accounting software. Remove it there instead.',
+        });
+      }
+      const reverted = await ctx.db
+        .update(schema.booking)
+        .set({
+          paymentStatus: 'unpaid',
+          paymentProvider: null,
+          paymentId: null,
+          paidAt: null,
+        })
+        .where(
+          and(
+            eq(schema.booking.id, booking.id),
+            eq(schema.booking.paymentStatus, 'paid'),
+            eq(schema.booking.paymentId, offlineId),
+          ),
+        )
+        .returning({ id: schema.booking.id });
+      if (reverted.length === 0) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This booking changed. Reload and try again.',
+        });
+      }
+      // Our own invoice marked paid by markPaid goes back to awaiting payment.
+      if (inv?.provider === 'udyamflow' && inv.status === 'paid') {
+        await ctx.db
+          .update(schema.invoice)
+          .set({ status: 'open', updatedAt: new Date() })
+          .where(and(eq(schema.invoice.bookingId, booking.id), eq(schema.invoice.status, 'paid')));
+      }
+      return { ok: true as const, paymentStatus: 'unpaid' as const };
     }),
 
   cancel: tenantProcedure
