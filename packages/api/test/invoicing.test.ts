@@ -163,6 +163,7 @@ describe('FreshBooks', () => {
   it('creates a client + invoice and emails an unpaid invoice', async () => {
     const { fetch, calls } = mockFetch([
       [/GET .*users\/clients\?search/, 200, { response: { result: { clients: [] } } }],
+      [/GET .*invoices\/invoices\?search/, 200, { response: { result: { invoices: [] } } }],
       [/POST .*users\/clients$/, 200, { response: { result: { client: { id: 501 } } } }],
       [
         /POST .*invoices\/invoices$/,
@@ -212,6 +213,7 @@ describe('FreshBooks', () => {
   it('reuses an existing client and records a payment for paid bookings', async () => {
     const { fetch, calls } = mockFetch([
       [/GET .*users\/clients\?search/, 200, { response: { result: { clients: [{ id: 12 }] } } }],
+      [/GET .*invoices\/invoices\?search/, 200, { response: { result: { invoices: [] } } }],
       [
         /POST .*invoices\/invoices$/,
         200,
@@ -235,6 +237,59 @@ describe('FreshBooks', () => {
   });
 });
 
+describe('FreshBooks retries', () => {
+  it('finishes an invoice an interrupted attempt created instead of creating another', async () => {
+    const { fetch, calls } = mockFetch([
+      [/GET .*users\/clients\?search/, 200, { response: { result: { clients: [{ id: 12 }] } } }],
+      [
+        /GET .*invoices\/invoices\?search\[customerid\]=12/,
+        200,
+        {
+          response: {
+            result: {
+              invoices: [
+                { id: 1, invoice_number: '40', po_number: 'other', v3_status: 'draft' },
+                {
+                  id: 9003,
+                  invoice_number: '44',
+                  po_number: 'bk_1',
+                  v3_status: 'draft',
+                  vis_state: 0,
+                },
+              ],
+            },
+          },
+        },
+      ],
+      [/PUT .*invoices\/invoices\/9003$/, 200, { response: { result: { invoice: {} } } }],
+      [/GET .*share_link/, 200, { response: { result: { share_link: { share_link: 's' } } } }],
+    ]);
+    const issued = await new FreshBooksClient('at', fetch).issueInvoice('Ab12', draft());
+    expect(issued).toMatchObject({ externalId: '9003', number: '44', status: 'open' });
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+
+  it('does not record a payment twice', async () => {
+    const { fetch, calls } = mockFetch([
+      [
+        /GET .*invoices\/invoices\/77$/,
+        200,
+        {
+          response: {
+            result: { invoice: { id: 77, invoice_number: '1', payment_status: 'paid' } },
+          },
+        },
+      ],
+    ]);
+    await new FreshBooksClient('at', fetch).recordPayment('Ab12', '77', {
+      bookingId: 'bk_1',
+      amountCents: 4550,
+      via: 'cashfree',
+    });
+    expect(calls.some((c) => c.method === 'POST')).toBe(false);
+  });
+});
+
 describe('Stripe invoicing', () => {
   function mockStripe(finalStatus: string) {
     const inv = { id: 'in_1', number: 'ABC-0001', status: finalStatus, hosted_invoice_url: 'h' };
@@ -245,6 +300,8 @@ describe('Stripe invoicing', () => {
       },
       invoices: {
         create: vi.fn(async () => ({ id: 'in_1' })),
+        list: vi.fn(async () => ({ data: [] as unknown[] })),
+        retrieve: vi.fn(async () => ({ ...inv, status: 'draft', total: 0, customer: 'cus_1' })),
         finalizeInvoice: vi.fn(async () => ({ ...inv, status: 'open' })),
         pay: vi.fn(async () => ({ ...inv, status: 'paid' })),
         sendInvoice: vi.fn(async () => inv),
@@ -276,11 +333,11 @@ describe('Stripe invoicing', () => {
         days_until_due: 7,
         pending_invoice_items_behavior: 'exclude',
       }),
-      { stripeAccount: 'acct_9' },
+      { stripeAccount: 'acct_9', idempotencyKey: 'uf-inv-bk_1-send' },
     );
     expect(stripe.invoiceItems.create).toHaveBeenCalledWith(
       expect.objectContaining({ invoice: 'in_1', amount: 4550, currency: 'usd' }),
-      { stripeAccount: 'acct_9' },
+      { stripeAccount: 'acct_9', idempotencyKey: 'uf-ii-in_1' },
     );
     expect(stripe.invoices.sendInvoice).toHaveBeenCalled();
     expect(stripe.invoices.pay).not.toHaveBeenCalled();

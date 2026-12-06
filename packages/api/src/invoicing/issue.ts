@@ -4,13 +4,13 @@
 import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { type Db, schema } from '@udyamflow/db';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { decrypt, encrypt } from '../crypto';
 import { computeGst } from '../gst/tax';
 import { log } from '../lib/log';
 import { refundDuplicatePayment } from '../payments/refunds';
 import { getStripe } from '../stripe';
-import { issueBuiltinInvoice } from './builtin';
+import { builtinInvoiceAdapter } from './builtin';
 import {
   exchangeFreshbooksToken,
   FreshBooksClient,
@@ -18,13 +18,14 @@ import {
   freshbooksConfig,
 } from './freshbooks';
 import { verifyOAuthState } from './oauth-state';
-import { issueStripeInvoice, mapStripeInvoiceStatus } from './stripe';
+import { mapStripeInvoiceStatus, stripeInvoiceAdapter } from './stripe';
 import {
   DEFAULT_DUE_DAYS,
+  type InvoiceAdapter,
   type InvoiceDraft,
   type InvoiceProvider,
-  type IssuedInvoice,
   type StripeInvoiceLike,
+  type UpstreamInvoice,
 } from './types';
 import { exchangeZohoToken, isZohoHost, ZohoBooksClient, ZohoError, zohoConfig } from './zoho';
 
@@ -169,10 +170,25 @@ async function findInvoiceForBooking(db: Db, bookingId: string) {
   return row ?? null;
 }
 
+type InvoiceRow = typeof schema.invoice.$inferSelect;
+type BookingRow = typeof schema.booking.$inferSelect;
+
+// Issuing an invoice for a booking, safe against double-clicks, concurrent
+// webhooks, timeouts and crashes:
+//
+//   1. Claim the booking's row (`pending`, unique on booking_id).
+//   2. Adapter `find` (an interrupted attempt's invoice) or `create`.
+//   3. Save the provider's id on the row — from here on we never create again.
+//   4. Adapter `complete` (send / record payment), then save the final status.
+//
+// A failure before 3 releases the claim (nothing exists upstream, or `find`
+// will see it next time). A failure after 3 leaves the row `draft` with its
+// provider id, and the next call resumes at 4. A stale `pending` row with a
+// provider id is resumed the same way rather than discarded.
 export async function issueInvoiceForBooking(
   db: Db,
   args: { organizationId: string; bookingId: string; send: boolean },
-) {
+): Promise<InvoiceRow> {
   const [booking] = await db
     .select()
     .from(schema.booking)
@@ -184,25 +200,91 @@ export async function issueInvoiceForBooking(
     );
   if (!booking) throw new TRPCError({ code: 'NOT_FOUND', message: 'Booking not found' });
 
-  const existing = await findInvoiceForBooking(db, booking.id);
+  const settled = ['paid', 'partially_refunded'].includes(booking.paymentStatus);
+  let existing = await findInvoiceForBooking(db, booking.id);
   if (existing) {
     const stale =
       existing.status === 'pending' && existing.updatedAt.getTime() < Date.now() - STALE_CLAIM_MS;
-    if (!stale) {
-      if (
-        ['paid', 'partially_refunded'].includes(booking.paymentStatus) &&
-        ['draft', 'open'].includes(existing.status)
-      ) {
+    // Created upstream but not finished: sending was asked for, or it's paid.
+    const unfinished =
+      existing.status === 'draft' &&
+      !!existing.externalId &&
+      existing.provider !== 'udyamflow' &&
+      (booking.paymentStatus === 'paid' || (args.send && !settled));
+    if (stale || unfinished) {
+      if (!existing.externalId) {
+        // Died before the provider call returned: start over (`find` catches
+        // an invoice the dead attempt did manage to create).
+        await db
+          .delete(schema.invoice)
+          .where(and(eq(schema.invoice.id, existing.id), eq(schema.invoice.status, 'pending')));
+        existing = null;
+      } else {
+        const resumed = await reclaim(db, existing);
+        if (!resumed) return (await findInvoiceForBooking(db, booking.id)) ?? existing;
+        return runIssue(db, booking, args, resumed);
+      }
+    } else {
+      if (settled && ['draft', 'open'].includes(existing.status)) {
         await syncInvoicePayment(db, booking.id);
         return (await findInvoiceForBooking(db, booking.id)) ?? existing;
       }
       return existing;
     }
-    await db
-      .delete(schema.invoice)
-      .where(and(eq(schema.invoice.id, existing.id), eq(schema.invoice.status, 'pending')));
   }
 
+  const ctx = await loadIssueContext(db, booking, args, null);
+  // Claim the booking's invoice slot before touching the provider. The
+  // unique index on booking_id makes concurrent issuers lose here instead
+  // of creating two invoices upstream.
+  const [claimed] = await db
+    .insert(schema.invoice)
+    .values({
+      id: randomUUID(),
+      organizationId: args.organizationId,
+      bookingId: booking.id,
+      customerId: booking.customerId,
+      provider: ctx.provider,
+      status: 'pending',
+      amountCents: ctx.draft.line.amountCents,
+      currency: ctx.draft.currency,
+    })
+    .onConflictDoNothing({ target: schema.invoice.bookingId })
+    .returning();
+  if (!claimed) {
+    const winner = await findInvoiceForBooking(db, booking.id);
+    if (winner) return winner;
+    throw new TRPCError({ code: 'CONFLICT', message: 'Invoice is already being created' });
+  }
+  return runIssue(db, booking, args, claimed, ctx);
+}
+
+// Takes over an unfinished row (compare-and-set on its state) so two
+// resumers don't both send or record a payment.
+async function reclaim(db: Db, row: InvoiceRow): Promise<InvoiceRow | null> {
+  const [taken] = await db
+    .update(schema.invoice)
+    .set({ status: 'pending', updatedAt: new Date() })
+    .where(
+      and(
+        eq(schema.invoice.id, row.id),
+        eq(schema.invoice.status, row.status),
+        eq(schema.invoice.updatedAt, row.updatedAt),
+      ),
+    )
+    .returning();
+  return taken ?? null;
+}
+
+type IssueContext = Awaited<ReturnType<typeof loadIssueContext>>;
+
+async function loadIssueContext(
+  db: Db,
+  booking: BookingRow,
+  args: { organizationId: string; send: boolean },
+  // Resuming: stay with the provider that created the invoice.
+  providerOverride: InvoiceProvider | null,
+) {
   const [settings] = await db
     .select({
       invoiceProvider: schema.tenantSettings.invoiceProvider,
@@ -221,7 +303,7 @@ export async function issueInvoiceForBooking(
       eq(schema.organization.id, schema.tenantSettings.organizationId),
     )
     .where(eq(schema.tenantSettings.organizationId, args.organizationId));
-  const provider = (settings?.invoiceProvider ?? 'none') as InvoiceProvider;
+  const provider = providerOverride ?? ((settings?.invoiceProvider ?? 'none') as InvoiceProvider);
   if (provider === 'none') {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
@@ -239,30 +321,6 @@ export async function issueInvoiceForBooking(
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'This booking has nothing to invoice' });
   }
 
-  // Claim the booking's invoice slot before touching the provider. The
-  // unique index on booking_id makes concurrent issuers lose here instead
-  // of creating two invoices upstream.
-  const id = randomUUID();
-  const [claimed] = await db
-    .insert(schema.invoice)
-    .values({
-      id,
-      organizationId: args.organizationId,
-      bookingId: booking.id,
-      customerId: booking.customerId,
-      provider,
-      status: 'pending',
-      amountCents: amountCents,
-      currency: currency,
-    })
-    .onConflictDoNothing({ target: schema.invoice.bookingId })
-    .returning();
-  if (!claimed) {
-    const winner = await findInvoiceForBooking(db, booking.id);
-    if (winner) return winner;
-    throw new TRPCError({ code: 'CONFLICT', message: 'Invoice is already being created' });
-  }
-
   const [cust] = booking.customerId
     ? await db
         .select({ gstin: schema.customer.gstin, stateCode: schema.customer.stateCode })
@@ -270,7 +328,7 @@ export async function issueInvoiceForBooking(
         .where(eq(schema.customer.id, booking.customerId))
     : [];
   const gst = computeGst({
-    amountCents: amountCents,
+    amountCents,
     rateBps: service.gstRateBps,
     exempt: service.gstExempt,
     supplier: {
@@ -292,7 +350,7 @@ export async function issueInvoiceForBooking(
     line: {
       name: service.name,
       description: `${booking.slotStart.toISOString().slice(0, 16).replace('T', ' ')} UTC`,
-      amountCents: amountCents,
+      amountCents,
     },
     currency: currency.toUpperCase(),
     alreadyPaid:
@@ -307,87 +365,153 @@ export async function issueInvoiceForBooking(
     },
   };
 
+  // Providers whose invoice carries our GST breakdown.
+  const gstFields =
+    provider === 'udyamflow' || provider === 'zoho_books'
+      ? {
+          documentType: gst.documentType,
+          taxableCents: gst.taxableCents,
+          cgstCents: gst.cgstCents,
+          sgstCents: gst.sgstCents,
+          igstCents: gst.igstCents,
+          gstRateBps: gst.rateBps,
+          sacCode: service.sacCode,
+          placeOfSupply: gst.placeOfSupply,
+          supplierGstin: draft.tax.supplierGstin,
+          customerGstin: draft.tax.customerGstin,
+        }
+      : {};
+
+  return { provider, settings: settings ?? null, draft, gstFields };
+}
+
+async function adapterFor(db: Db, ctx: IssueContext, invoiceId: string): Promise<InvoiceAdapter> {
+  const { provider, settings } = ctx;
+  if (provider === 'udyamflow') {
+    return builtinInvoiceAdapter(db, {
+      invoiceId,
+      prefix: settings?.invoicePrefix ?? 'INV',
+      businessName: settings?.gstLegalName || settings?.orgName || 'Your provider',
+    });
+  }
+  if (provider === 'zoho_books') {
+    const z = await getZohoSession(db, ctx.draft.organizationId);
+    return new ZohoBooksClient(z.accessToken, z.apiDomain).adapter(z.orgId);
+  }
+  if (provider === 'stripe') {
+    const stripe = getStripe();
+    if (!stripe || !settings?.stripeAccountId || !settings.stripeChargesEnabled) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: 'Finish Stripe onboarding in Settings → Payments to use Stripe invoicing',
+      });
+    }
+    return stripeInvoiceAdapter(stripe, settings.stripeAccountId);
+  }
+  const session = await getFreshbooksSession(db, ctx.draft.organizationId);
+  return new FreshBooksClient(session.accessToken).adapter(session.accountId);
+}
+
+async function runIssue(
+  db: Db,
+  booking: BookingRow,
+  args: { organizationId: string; send: boolean },
+  row: InvoiceRow,
+  loaded?: IssueContext,
+): Promise<InvoiceRow> {
+  let upstream: UpstreamInvoice;
+  let adapter: InvoiceAdapter;
+  let ctx: IssueContext;
   try {
-    let issued: IssuedInvoice;
-    // Providers whose invoice carries our GST breakdown.
-    let gstFields = {};
-    if (provider === 'udyamflow') {
-      issued = await issueBuiltinInvoice(
-        db,
-        {
-          invoiceId: id,
-          prefix: settings?.invoicePrefix ?? 'INV',
-          businessName: settings?.gstLegalName || settings?.orgName || 'Your provider',
-        },
-        draft,
-      );
-    } else if (provider === 'zoho_books') {
-      const z = await getZohoSession(db, args.organizationId);
-      issued = await new ZohoBooksClient(z.accessToken, z.apiDomain).issueInvoice(z.orgId, draft);
-    } else if (provider === 'stripe') {
-      const stripe = getStripe();
-      if (!stripe || !settings?.stripeAccountId || !settings.stripeChargesEnabled) {
-        throw new TRPCError({
-          code: 'PRECONDITION_FAILED',
-          message: 'Finish Stripe onboarding in Settings → Payments to use Stripe invoicing',
-        });
-      }
-      issued = await issueStripeInvoice(stripe, settings.stripeAccountId, draft);
+    ctx = loaded ?? (await loadIssueContext(db, booking, args, row.provider as InvoiceProvider));
+    adapter = await adapterFor(db, ctx, row.id);
+    if (row.externalId) {
+      upstream = { externalId: row.externalId, number: row.number, hostedUrl: row.hostedUrl };
     } else {
-      const session = await getFreshbooksSession(db, args.organizationId);
-      issued = await new FreshBooksClient(session.accessToken).issueInvoice(
-        session.accountId,
-        draft,
-      );
+      upstream = (await adapter.find(ctx.draft)) ?? (await adapter.create(ctx.draft));
+      // Checkpoint: the invoice exists upstream. Never create it again.
+      await db
+        .update(schema.invoice)
+        .set({
+          externalId: upstream.externalId,
+          number: upstream.number,
+          hostedUrl: upstream.hostedUrl,
+          ...ctx.gstFields,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.invoice.id, row.id));
     }
-
-    if (provider === 'udyamflow' || provider === 'zoho_books') {
-      gstFields = {
-        documentType: gst.documentType,
-        taxableCents: gst.taxableCents,
-        cgstCents: gst.cgstCents,
-        sgstCents: gst.sgstCents,
-        igstCents: gst.igstCents,
-        gstRateBps: gst.rateBps,
-        sacCode: service.sacCode,
-        placeOfSupply: gst.placeOfSupply,
-        supplierGstin: draft.tax.supplierGstin,
-        customerGstin: draft.tax.customerGstin,
-      };
-    }
-
-    const [row] = await db
-      .update(schema.invoice)
-      .set({ ...issued, ...gstFields, issuedAt: new Date(), updatedAt: new Date() })
-      .where(eq(schema.invoice.id, id))
-      .returning();
-    return row!;
   } catch (err) {
-    // Release the claim so the user can retry.
-    await db.delete(schema.invoice).where(eq(schema.invoice.id, id));
-    if (err instanceof TRPCError) throw err;
-    if (err instanceof ZohoError && err.status === 401) {
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message:
-          'Zoho Books rejected our credentials — reconnect Zoho Books in Settings → Invoicing',
-        cause: err,
-      });
+    if (row.externalId) {
+      // Resuming and couldn't even start: hand the row back as it was.
+      await db
+        .update(schema.invoice)
+        .set({ status: 'draft', updatedAt: new Date() })
+        .where(and(eq(schema.invoice.id, row.id), eq(schema.invoice.status, 'pending')));
+    } else {
+      // Nothing was created upstream (or `find` will see it): release the claim.
+      await db
+        .delete(schema.invoice)
+        .where(and(eq(schema.invoice.id, row.id), isNull(schema.invoice.externalId)));
     }
-    if (err instanceof FreshBooksError && err.status === 401) {
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message:
-          'FreshBooks rejected our credentials — reconnect FreshBooks in Settings → Invoicing',
-        cause: err,
-      });
-    }
-    throw new TRPCError({
-      code: 'BAD_GATEWAY',
-      message: `Couldn't create the invoice: ${(err as Error).message}`,
+    throw toInvoiceError(err);
+  }
+
+  try {
+    const issued = await adapter.complete(upstream, ctx.draft);
+    const [done] = await db
+      .update(schema.invoice)
+      .set({
+        ...issued,
+        ...ctx.gstFields,
+        issuedAt: row.issuedAt ?? new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.invoice.id, row.id))
+      .returning();
+    return done!;
+  } catch (err) {
+    // The invoice exists upstream. Keep it, so trying again finishes this
+    // one instead of creating a second.
+    await db
+      .update(schema.invoice)
+      .set({ status: 'draft', updatedAt: new Date() })
+      .where(eq(schema.invoice.id, row.id));
+    log.error('invoicing.complete_failed', {
+      invoiceId: row.id,
+      provider: row.provider,
+      err,
+    });
+    const step = ctx.draft.alreadyPaid ? 'marked paid' : 'sent';
+    const label = upstream.number ? `Invoice ${upstream.number}` : 'The invoice';
+    throw toInvoiceError(
+      err,
+      `${label} was created but couldn't be ${step}. Try again to finish it; it won't be created twice.`,
+    );
+  }
+}
+
+function toInvoiceError(err: unknown, fallback?: string): TRPCError {
+  if (err instanceof TRPCError) return err;
+  if (err instanceof ZohoError && err.status === 401) {
+    return new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Zoho Books rejected our credentials — reconnect Zoho Books in Settings → Invoicing',
       cause: err,
     });
   }
+  if (err instanceof FreshBooksError && err.status === 401) {
+    return new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'FreshBooks rejected our credentials — reconnect FreshBooks in Settings → Invoicing',
+      cause: err,
+    });
+  }
+  return new TRPCError({
+    code: 'BAD_GATEWAY',
+    message: fallback ?? `Couldn't create the invoice: ${(err as Error).message}`,
+    cause: err,
+  });
 }
 
 // Called from payment webhooks once a booking is paid. Never throws — a
@@ -473,6 +597,12 @@ export async function syncInvoicePayment(db: Db, bookingId: string): Promise<voi
         .from(schema.tenantSettings)
         .where(eq(schema.tenantSettings.organizationId, booking.organizationId));
       if (!stripe || !settings?.stripeAccountId) throw new Error('Stripe is not configured');
+      const current = await stripe.invoices.retrieve(
+        externalId,
+        {},
+        { stripeAccount: settings.stripeAccountId },
+      );
+      if (current.status === 'paid') return;
       await stripe.invoices.pay(
         externalId,
         { paid_out_of_band: true },

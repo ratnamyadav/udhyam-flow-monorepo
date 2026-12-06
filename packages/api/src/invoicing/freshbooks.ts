@@ -16,7 +16,34 @@
 import { env } from '../env';
 import { providerSignal } from '../lib/timeouts';
 import { centsToDecimalString, isoDate } from './money';
-import type { InvoiceDraft, InvoicePayment, IssuedInvoice } from './types';
+import {
+  bookingReference,
+  type InvoiceAdapter,
+  type InvoiceDraft,
+  type InvoicePayment,
+  type IssuedInvoice,
+  type UpstreamInvoice,
+} from './types';
+
+type FbInvoice = {
+  id: number;
+  invoice_number: string | null;
+  po_number?: string | null;
+  v3_status?: string;
+  payment_status?: string;
+  vis_state?: number;
+  customerid?: number;
+};
+
+function fbStatus(inv: FbInvoice): IssuedInvoice['status'] {
+  if (inv.payment_status === 'paid' || inv.payment_status === 'partial') return 'paid';
+  if (inv.v3_status === 'draft') return 'draft';
+  return 'open';
+}
+
+// How far back to look for an interrupted attempt when the customer has no
+// email (so no client to search by).
+const FIND_WINDOW_DAYS = 30;
 
 const AUTH_URL = 'https://auth.freshbooks.com/oauth/authorize';
 const API_URL = 'https://api.freshbooks.com';
@@ -194,18 +221,25 @@ export class FreshBooksClient {
       }));
   }
 
+  async findClient(accountId: string, email: string | null): Promise<string | null> {
+    if (!email) return null;
+    const found = await this.call<{
+      response: { result: { clients: Array<{ id: number }> } };
+    }>(
+      'GET',
+      `/accounting/account/${accountId}/users/clients?search[email]=${encodeURIComponent(email)}`,
+    );
+    const existing = found.response.result.clients[0];
+    return existing ? String(existing.id) : null;
+  }
+
   async findOrCreateClient(
     accountId: string,
     c: { name: string; email: string | null; phone: string | null; currency: string },
   ): Promise<string> {
     const base = `/accounting/account/${accountId}/users/clients`;
-    if (c.email) {
-      const found = await this.call<{
-        response: { result: { clients: Array<{ id: number }> } };
-      }>('GET', `${base}?search[email]=${encodeURIComponent(c.email)}`);
-      const existing = found.response.result.clients[0];
-      if (existing) return String(existing.id);
-    }
+    const existing = await this.findClient(accountId, c.email);
+    if (existing) return existing;
     const [fname, ...rest] = c.name.trim().split(/\s+/);
     const created = await this.call<{ response: { result: { client: { id: number } } } }>(
       'POST',
@@ -223,24 +257,71 @@ export class FreshBooksClient {
     return String(created.response.result.client.id);
   }
 
+  /** find → create → complete in one go (see InvoiceAdapter). */
   async issueInvoice(
     accountId: string,
     draft: InvoiceDraft,
     now = new Date(),
   ): Promise<IssuedInvoice> {
+    const adapter = this.adapter(accountId, now);
+    const inv = (await adapter.find(draft)) ?? (await adapter.create(draft));
+    return adapter.complete(inv, draft);
+  }
+
+  adapter(accountId: string, now = new Date()): InvoiceAdapter {
+    return {
+      find: (draft) => this.findInvoice(accountId, draft, now),
+      create: (draft) => this.createInvoice(accountId, draft, now),
+      complete: (inv, draft) => this.completeInvoice(accountId, inv, draft, now),
+    };
+  }
+
+  async findInvoice(
+    accountId: string,
+    draft: InvoiceDraft,
+    now = new Date(),
+  ): Promise<UpstreamInvoice | null> {
+    const ref = bookingReference(draft.bookingId);
+    const clientId = await this.findClient(accountId, draft.customer.email);
+    const since = new Date(now.getTime() - FIND_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+    const filter = clientId
+      ? `search[customerid]=${clientId}`
+      : `search[date_min]=${isoDate(since)}`;
+    const json = await this.call<{ response: { result: { invoices: FbInvoice[] } } }>(
+      'GET',
+      `/accounting/account/${accountId}/invoices/invoices?${filter}&per_page=100`,
+    );
+    const hit = (json.response.result.invoices ?? []).find(
+      (i) => i.po_number === ref && (i.vis_state ?? 0) === 0,
+    );
+    if (!hit) return null;
+    return {
+      externalId: String(hit.id),
+      number: hit.invoice_number,
+      hostedUrl: null,
+      status: fbStatus(hit),
+    };
+  }
+
+  async createInvoice(
+    accountId: string,
+    draft: InvoiceDraft,
+    now = new Date(),
+  ): Promise<UpstreamInvoice> {
     const clientId = await this.findOrCreateClient(accountId, {
       ...draft.customer,
       currency: draft.currency,
     });
-    const base = `/accounting/account/${accountId}`;
     const created = await this.call<{
       response: { result: { invoice: { id: number; invoice_number: string | null } } };
-    }>('POST', `${base}/invoices/invoices`, {
+    }>('POST', `/accounting/account/${accountId}/invoices/invoices`, {
       invoice: {
         customerid: Number(clientId),
         create_date: isoDate(now),
         due_offset_days: draft.dueDays,
         currency_code: draft.currency,
+        // Shown as the invoice's reference; lets a retry find this invoice.
+        po_number: bookingReference(draft.bookingId),
         lines: [
           {
             type: 0, // normal line item
@@ -256,39 +337,68 @@ export class FreshBooksClient {
       },
     });
     const inv = created.response.result.invoice;
-    const invoiceId = String(inv.id);
+    return {
+      externalId: String(inv.id),
+      number: inv.invoice_number,
+      hostedUrl: null,
+      status: 'draft',
+      customerId: clientId,
+    };
+  }
 
-    let status: IssuedInvoice['status'] = 'draft';
+  async completeInvoice(
+    accountId: string,
+    found: UpstreamInvoice,
+    draft: InvoiceDraft,
+    now = new Date(),
+  ): Promise<IssuedInvoice> {
+    const base = `/accounting/account/${accountId}`;
+    const invoiceId = found.externalId;
+    let status = found.status ?? fbStatus(await this.getInvoice(accountId, invoiceId));
+
     if (draft.alreadyPaid) {
-      await this.recordPayment(
-        accountId,
-        invoiceId,
-        {
-          bookingId: draft.bookingId,
-          amountCents: draft.line.amountCents,
-          via: draft.alreadyPaid.via,
-        },
-        now,
-      );
-      status = 'paid';
-    } else if (draft.send && draft.customer.email) {
+      if (status !== 'paid') {
+        await this.recordPayment(
+          accountId,
+          invoiceId,
+          {
+            bookingId: draft.bookingId,
+            amountCents: draft.line.amountCents,
+            via: draft.alreadyPaid.via,
+          },
+          now,
+          { checked: true },
+        );
+        status = 'paid';
+      }
+    } else if (draft.send && draft.customer.email && status === 'draft') {
       await this.call('PUT', `${base}/invoices/invoices/${invoiceId}`, {
         invoice: { action_email: true, email_recipients: [draft.customer.email] },
       });
       status = 'open';
     }
 
-    let hostedUrl: string | null = null;
-    try {
-      const share = await this.call<{
-        response: { result: { share_link: { share_link: string } } };
-      }>('GET', `${base}/invoices/invoices/${invoiceId}/share_link?share_method=share_link`);
-      hostedUrl = share.response.result.share_link.share_link;
-    } catch {
-      // Share links are a nicety; the invoice itself was created fine.
+    let hostedUrl = found.hostedUrl;
+    if (!hostedUrl) {
+      try {
+        const share = await this.call<{
+          response: { result: { share_link: { share_link: string } } };
+        }>('GET', `${base}/invoices/invoices/${invoiceId}/share_link?share_method=share_link`);
+        hostedUrl = share.response.result.share_link.share_link;
+      } catch {
+        // Share links are a nicety; the invoice itself was created fine.
+      }
     }
 
-    return { externalId: invoiceId, number: inv.invoice_number, status, hostedUrl };
+    return { externalId: invoiceId, number: found.number, status, hostedUrl };
+  }
+
+  async getInvoice(accountId: string, invoiceId: string): Promise<FbInvoice> {
+    const json = await this.call<{ response: { result: { invoice: FbInvoice } } }>(
+      'GET',
+      `/accounting/account/${accountId}/invoices/invoices/${invoiceId}`,
+    );
+    return json.response.result.invoice;
   }
 
   // Records the checkout payment so the FreshBooks invoice shows paid and the
@@ -298,7 +408,10 @@ export class FreshBooksClient {
     invoiceId: string,
     payment: InvoicePayment,
     now = new Date(),
+    opts: { checked?: boolean } = {},
   ): Promise<void> {
+    // Already settled (a retried webhook, or an earlier attempt): don't pay twice.
+    if (!opts.checked && fbStatus(await this.getInvoice(accountId, invoiceId)) === 'paid') return;
     await this.call('POST', `/accounting/account/${accountId}/payments/payments`, {
       payment: {
         invoiceid: Number(invoiceId),

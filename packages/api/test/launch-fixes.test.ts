@@ -143,6 +143,12 @@ it('records a later payment on an invoice already issued in FreshBooks', async (
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
+      // recordPayment first checks the invoice isn't already paid.
+      if ((init?.method ?? 'GET') === 'GET') {
+        return Response.json({
+          response: { result: { invoice: { id: 777, payment_status: 'unpaid' } } },
+        });
+      }
       calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? 'null')) });
       return Response.json({ response: { result: {} } });
     }),

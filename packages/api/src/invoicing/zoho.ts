@@ -12,7 +12,14 @@
 import { env } from '../env';
 import { providerSignal } from '../lib/timeouts';
 import { isoDate } from './money';
-import type { InvoiceDraft, InvoicePayment, IssuedInvoice } from './types';
+import {
+  bookingReference,
+  type InvoiceAdapter,
+  type InvoiceDraft,
+  type InvoicePayment,
+  type IssuedInvoice,
+  type UpstreamInvoice,
+} from './types';
 
 type FetchLike = typeof fetch;
 
@@ -158,6 +165,13 @@ export function pickZohoTax(taxes: ZohoTax[], rateBps: number, interState: boole
   return match?.tax_id ?? null;
 }
 
+function zohoStatus(s: string): IssuedInvoice['status'] {
+  if (s === 'draft') return 'draft';
+  if (s === 'paid') return 'paid';
+  if (s === 'void') return 'void';
+  return 'open'; // sent, viewed, overdue, unpaid, partially_paid
+}
+
 const PAYMENT_MODE: Record<string, string> = {
   stripe: 'creditcard',
   cashfree: 'banktransfer',
@@ -262,7 +276,51 @@ export class ZohoBooksClient {
     return json.taxes ?? [];
   }
 
+  /** find → create → complete in one go (see InvoiceAdapter). */
   async issueInvoice(orgId: string, draft: InvoiceDraft, now = new Date()): Promise<IssuedInvoice> {
+    const adapter = this.adapter(orgId, now);
+    const inv = (await adapter.find(draft)) ?? (await adapter.create(draft));
+    return adapter.complete(inv, draft);
+  }
+
+  adapter(orgId: string, now = new Date()): InvoiceAdapter {
+    return {
+      find: (draft) => this.findInvoice(orgId, draft),
+      create: (draft) => this.createInvoice(orgId, draft, now),
+      complete: (inv, draft) => this.completeInvoice(orgId, inv, draft, now),
+    };
+  }
+
+  async findInvoice(orgId: string, draft: InvoiceDraft): Promise<UpstreamInvoice | null> {
+    const ref = bookingReference(draft.bookingId);
+    const json = await this.call<{
+      invoices?: Array<{
+        invoice_id: string;
+        invoice_number?: string;
+        status: string;
+        reference_number?: string;
+        customer_id?: string;
+        invoice_url?: string;
+      }>;
+    }>('GET', '/invoices', orgId, undefined, { reference_number: ref });
+    const hit = (json.invoices ?? []).find(
+      (i) => i.reference_number === ref && i.status !== 'void',
+    );
+    if (!hit) return null;
+    return {
+      externalId: String(hit.invoice_id),
+      number: hit.invoice_number ?? null,
+      hostedUrl: hit.invoice_url ?? null,
+      status: zohoStatus(hit.status),
+      ...(hit.customer_id ? { customerId: String(hit.customer_id) } : {}),
+    };
+  }
+
+  async createInvoice(
+    orgId: string,
+    draft: InvoiceDraft,
+    now = new Date(),
+  ): Promise<UpstreamInvoice> {
     const contactId = await this.findOrCreateContact(orgId, draft);
     const { gst, sacCode } = draft.tax;
     const taxId =
@@ -276,6 +334,9 @@ export class ZohoBooksClient {
       );
     }
 
+    // Emailing on create saves a call; already-paid invoices get the payment
+    // receipt instead.
+    const send = draft.send && !draft.alreadyPaid && !!draft.customer.email;
     const due = new Date(now.getTime() + draft.dueDays * 24 * 60 * 60 * 1000);
     const created = await this.call<{
       invoice: { invoice_id: string; invoice_number: string; status: string; invoice_url?: string };
@@ -287,7 +348,7 @@ export class ZohoBooksClient {
         customer_id: contactId,
         date: isoDate(now),
         due_date: isoDate(due),
-        reference_number: draft.bookingId.slice(-12),
+        reference_number: bookingReference(draft.bookingId),
         // Our prices are GST-inclusive — let Zoho back the tax out.
         is_inclusive_tax: true,
         line_items: [
@@ -301,33 +362,67 @@ export class ZohoBooksClient {
           },
         ],
       },
-      // `send=true` emails the contact; skip it for already-paid invoices
-      // (they get the payment receipt instead).
-      { send: String(draft.send && !draft.alreadyPaid && !!draft.customer.email) },
+      { send: String(send) },
     );
     const inv = created.invoice;
-
-    let status: IssuedInvoice['status'] = draft.send && draft.customer.email ? 'open' : 'draft';
-    if (draft.alreadyPaid) {
-      await this.recordPayment(
-        orgId,
-        String(inv.invoice_id),
-        {
-          bookingId: draft.bookingId,
-          amountCents: draft.line.amountCents,
-          via: draft.alreadyPaid.via,
-        },
-        { customerId: contactId, sent: false, now },
-      );
-      status = 'paid';
-    }
-
     return {
       externalId: String(inv.invoice_id),
       number: inv.invoice_number ?? null,
-      status,
       hostedUrl: inv.invoice_url ?? null,
+      status: send ? 'open' : 'draft',
+      customerId: contactId,
     };
+  }
+
+  async completeInvoice(
+    orgId: string,
+    found: UpstreamInvoice,
+    draft: InvoiceDraft,
+    now = new Date(),
+  ): Promise<IssuedInvoice> {
+    let inv = found;
+    if (!inv.status || !inv.customerId) {
+      const { invoice } = await this.call<{
+        invoice: {
+          customer_id: string;
+          status: string;
+          invoice_number?: string;
+          invoice_url?: string;
+        };
+      }>('GET', `/invoices/${found.externalId}`, orgId);
+      inv = {
+        ...found,
+        number: found.number ?? invoice.invoice_number ?? null,
+        hostedUrl: found.hostedUrl ?? invoice.invoice_url ?? null,
+        status: zohoStatus(invoice.status),
+        customerId: String(invoice.customer_id),
+      };
+    }
+    let status = inv.status!;
+    if (status === 'void') throw new ZohoError(409, 'This invoice was voided in Zoho Books');
+
+    if (draft.alreadyPaid) {
+      if (status !== 'paid') {
+        await this.recordPayment(
+          orgId,
+          inv.externalId,
+          {
+            bookingId: draft.bookingId,
+            amountCents: draft.line.amountCents,
+            via: draft.alreadyPaid.via,
+          },
+          { customerId: inv.customerId!, sent: status !== 'draft', now },
+        );
+        status = 'paid';
+      }
+    } else if (draft.send && draft.customer.email && status === 'draft') {
+      // Created unsent by an earlier attempt: email it now.
+      await this.call('POST', `/invoices/${inv.externalId}/email`, orgId, {
+        to_mail_ids: [draft.customer.email],
+      });
+      status = 'open';
+    }
+    return { externalId: inv.externalId, number: inv.number, status, hostedUrl: inv.hostedUrl };
   }
 
   // Applies a booking payment to an invoice. Pass what's already known about
@@ -346,6 +441,8 @@ export class ZohoBooksClient {
         `/invoices/${invoiceId}`,
         orgId,
       );
+      // Already settled (a retried webhook, or an earlier attempt): don't pay twice.
+      if (invoice.status === 'paid' || invoice.status === 'partially_paid') return;
       customerId = String(invoice.customer_id);
       sent = invoice.status !== 'draft';
     }

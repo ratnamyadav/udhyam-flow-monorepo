@@ -300,6 +300,7 @@ describe('Zoho Books', () => {
     const calls: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
     const routes: Array<[RegExp, unknown]> = [
       [/GET .*\/contacts\?/, { code: 0, contacts: [] }],
+      [/GET .*\/invoices\?.*reference_number=/, { code: 0, invoices: [] }],
       [/POST .*\/contacts\?/, { code: 0, contact: { contact_id: 'ct1' } }],
       [/GET .*\/settings\/taxes/, { code: 0, taxes }],
       [
@@ -368,6 +369,37 @@ describe('Zoho Books', () => {
     await expect(
       new ZohoBooksClient('at', 'https://www.zohoapis.in', fetchImpl).issueInvoice('1', draft()),
     ).rejects.toThrow(/No GST 5% tax group/);
+  });
+
+  it('leaves an already-paid invoice from an earlier attempt alone', async () => {
+    const seen: string[] = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      seen.push(`${init?.method ?? 'GET'} ${u}`);
+      const body = /\/invoices\?.*reference_number=/.test(u)
+        ? {
+            code: 0,
+            invoices: [
+              { invoice_id: 'old', reference_number: 'bk_1', status: 'void' },
+              {
+                invoice_id: 'iv9',
+                invoice_number: 'INV-9',
+                reference_number: 'bk_1',
+                status: 'paid',
+                customer_id: 'ct1',
+              },
+            ],
+          }
+        : { code: 1, message: 'should not be called' };
+      return new Response(JSON.stringify(body), { status: body.code ? 400 : 200 });
+    }) as unknown as typeof fetch;
+    const issued = await new ZohoBooksClient(
+      'at',
+      'https://www.zohoapis.in',
+      fetchImpl,
+    ).issueInvoice('1', draft({ bookingId: 'bk_1' }));
+    expect(issued).toMatchObject({ externalId: 'iv9', number: 'INV-9', status: 'paid' });
+    expect(seen).toHaveLength(1);
   });
 
   it('rejects non-Zoho API hosts', () => {

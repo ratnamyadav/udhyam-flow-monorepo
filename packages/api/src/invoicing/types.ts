@@ -1,6 +1,13 @@
 // Provider-agnostic shapes for issuing an invoice. Each provider adapter
-// (builtin.ts, stripe.ts, freshbooks.ts, zoho.ts) takes an `InvoiceDraft`
-// and returns an `IssuedInvoice`; `issue.ts` owns the DB bookkeeping.
+// (builtin.ts, stripe.ts, freshbooks.ts, zoho.ts) implements `InvoiceAdapter`;
+// `issue.ts` owns the DB bookkeeping.
+//
+// Issuing is split into steps so a failure halfway can't produce a second
+// invoice: `find` looks for one an interrupted attempt already created,
+// `create` makes it (unsent, unpaid), and `complete` sends it or records the
+// payment. issue.ts saves the provider's id between `create` and `complete`,
+// so a retry resumes at `complete`, which checks the provider's state first
+// and is safe to repeat.
 
 import type { GstBreakdown } from '../gst/tax';
 
@@ -67,3 +74,27 @@ export type StripeInvoiceLike = {
   total: number;
   currency: string;
 };
+
+/** An invoice that exists in the provider. `status` is omitted when unknown. */
+export type UpstreamInvoice = {
+  externalId: string;
+  number: string | null;
+  hostedUrl: string | null;
+  status?: Exclude<InvoiceStatus, 'pending'>;
+  /** Provider-side customer id, when the adapter already has it. */
+  customerId?: string;
+};
+
+export interface InvoiceAdapter {
+  /** The invoice an earlier, interrupted attempt created for this booking. */
+  find(draft: InvoiceDraft): Promise<UpstreamInvoice | null>;
+  /** Creates the invoice. Doesn't email it or record a payment. */
+  create(draft: InvoiceDraft): Promise<UpstreamInvoice>;
+  /** Sends it or records the payment. Checks provider state; safe to repeat. */
+  complete(invoice: UpstreamInvoice, draft: InvoiceDraft): Promise<IssuedInvoice>;
+}
+
+/** Our reference on provider invoices, used to find an earlier attempt. */
+export function bookingReference(bookingId: string): string {
+  return bookingId.slice(-12);
+}
