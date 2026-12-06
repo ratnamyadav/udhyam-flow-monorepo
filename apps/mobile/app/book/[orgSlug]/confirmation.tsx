@@ -2,7 +2,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Animated, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Animated, Linking, View } from 'react-native';
 import { Screen, ScreenHeader } from '@/components/screen';
 import { Text } from '@/components/text';
 import { Button, Card, DetailRow, type IconName, Notice } from '@/components/ui';
@@ -283,6 +283,33 @@ export default function ConfirmationScreen() {
           ) : null}
         </Card>
       </View>
+
+      {branding?.publicPhone || branding?.publicEmail ? (
+        <View className="mt-4 gap-2">
+          <Text className="text-sm text-ink-mute">Questions for {branding.name}?</Text>
+          <View className="flex-row flex-wrap gap-2">
+            {branding.publicPhone ? (
+              <Button
+                size="sm"
+                icon="phone"
+                label={`Call ${branding.publicPhone}`}
+                onPress={() =>
+                  void Linking.openURL(`tel:${branding.publicPhone!.replace(/[^\d+]/g, '')}`)
+                }
+              />
+            ) : null}
+            {branding.publicEmail ? (
+              <Button
+                size="sm"
+                icon="mail"
+                label="Email"
+                accessibilityLabel={`Email ${branding.publicEmail}`}
+                onPress={() => void Linking.openURL(`mailto:${branding.publicEmail}`)}
+              />
+            ) : null}
+          </View>
+        </View>
+      ) : null}
 
       {data?.meetingUrl && (data.status === 'confirmed' || data.status === 'completed') ? (
         <View className="mt-3">

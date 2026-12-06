@@ -15,7 +15,7 @@ export function TenantLogo({
   return (
     <div className={cn('flex items-center gap-2.5', className)}>
       <div
-        aria-hidden={showName && !!name ? true : undefined}
+        aria-hidden={showName && name ? true : undefined}
         className="grid size-8 place-items-center bg-accent text-xs font-semibold text-accent-fg"
         style={{ borderRadius: 'calc(var(--radius) - 2px)' }}
       >

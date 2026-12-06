@@ -3,6 +3,8 @@ import { TENANT_THEMES, type TenantTheme, tenantThemeToCssVars } from '@udyamflo
 // Shape returned by `tenant.getSettings` (see packages/db/src/schema/tenant.ts).
 type SettingsRow = {
   organizationId: string;
+  publicPhone?: string | null;
+  publicEmail?: string | null;
   profession: string;
   templateId: string;
   logoText: string;
@@ -53,6 +55,8 @@ export function settingsToTheme(args: {
     fontUI: settings.fontUi,
     radius: settings.radius,
     location: '',
+    phone: settings.publicPhone ?? null,
+    email: settings.publicEmail ?? null,
   };
 }
 

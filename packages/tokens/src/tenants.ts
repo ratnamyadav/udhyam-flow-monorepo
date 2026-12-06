@@ -25,6 +25,9 @@ export type TenantTheme = {
   radius: number;
   location: string;
   slug: string;
+  /** How customers reach the business (optional; phone includes country code). */
+  phone?: string | null;
+  email?: string | null;
 };
 
 export const TENANT_THEMES: Record<TenantId, TenantTheme> = {

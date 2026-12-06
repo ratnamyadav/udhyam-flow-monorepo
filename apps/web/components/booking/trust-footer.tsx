@@ -1,6 +1,7 @@
 import { cn } from '@udyamflow/ui';
 import { MapPin } from 'lucide-react';
 import { mapUrl } from '@/lib/map-url';
+import { BusinessContact } from '../public/business-contact';
 import { PoweredBy } from '../public/powered-by';
 
 /**
@@ -10,11 +11,15 @@ import { PoweredBy } from '../public/powered-by';
 export function TrustFooter({
   businessName,
   address,
+  phone,
+  email,
   membershipsHref,
   className,
 }: {
   businessName: string;
   address: string | null | undefined;
+  phone?: string | null;
+  email?: string | null;
   membershipsHref?: string | null;
   className?: string;
 }) {
@@ -45,6 +50,7 @@ export function TrustFooter({
         </p>
       ) : null}
       <p>Need to change or cancel? Your confirmation has a link to do it.</p>
+      <BusinessContact phone={phone} email={email} lead={`Questions for ${businessName}?`} />
       {membershipsHref ? (
         <p>
           Come often?{' '}

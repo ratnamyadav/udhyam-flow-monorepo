@@ -49,7 +49,7 @@ export function isPresetSelected(p: AccentPreset, accent: string) {
  * on the accent. Weaker contrast is a warning, not a block.
  */
 export function accentBlockReason(accent: string): string | null {
-  if (!isHexColor(accent)) return 'Use a 6-digit hex colour like #0f766e.';
+  if (!isHexColor(accent)) return 'Pick a colour, or type a colour code like #0f766e.';
   if (contrastRatio(accent, readableTextOn(accent)) < 3) {
     return "Text on buttons in this colour can't be read. Pick a darker or a brighter colour.";
   }
@@ -138,7 +138,7 @@ export function ColorField({
   error?: string | null;
 }) {
   const valid = isHexColor(value);
-  const message = valid ? error : 'Use a 6-digit hex colour like #0f766e.';
+  const message = valid ? error : 'Pick a colour, or type a colour code like #0f766e.';
   return (
     <div className="space-y-1.5">
       <div className="flex items-center gap-3">
@@ -151,7 +151,7 @@ export function ColorField({
         />
         <Input
           id={id}
-          aria-label={`${label}: hex value`}
+          aria-label={`${label}: colour code`}
           value={value}
           spellCheck={false}
           autoComplete="off"

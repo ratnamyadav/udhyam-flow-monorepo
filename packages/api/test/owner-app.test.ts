@@ -5,7 +5,15 @@
 import { schema } from '@udyamflow/db';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { addDaysToDate, todayInTz, wallTimeToUtc } from '../src/lib/time';
-import { addService, createTestDb, seedOrg, slotOn, uid, userCaller } from './helpers/harness';
+import {
+  addService,
+  createTestDb,
+  publicCaller,
+  seedOrg,
+  slotOn,
+  uid,
+  userCaller,
+} from './helpers/harness';
 
 type Db = Awaited<ReturnType<typeof createTestDb>>;
 let db: Db;
@@ -252,5 +260,28 @@ describe('customer.listBookings (owner app additions)', () => {
       locationName: 'Main',
       timezone: f.timezone,
     });
+  });
+});
+
+describe('public contact details', () => {
+  it('saves a phone with its country code and an email, and shows them publicly', async () => {
+    const f = await seedOrg(db);
+    const owner = userCaller(db, f.ownerId, f.orgId);
+    await expect(owner.tenant.updateSettings({ publicPhone: '98765 43210' })).rejects.toThrow(
+      /country code/,
+    );
+    await expect(owner.tenant.updateSettings({ publicEmail: 'not-an-email' })).rejects.toThrow();
+    await owner.tenant.updateSettings({
+      publicPhone: '+91 98765 43210',
+      publicEmail: 'Desk@Clinic.Example',
+    });
+    const brand = await publicCaller(db).tenant.publicBranding({ orgSlug: f.slug });
+    expect(brand).toMatchObject({
+      publicPhone: '+91 98765 43210',
+      publicEmail: 'desk@clinic.example',
+    });
+    await owner.tenant.updateSettings({ publicPhone: '', publicEmail: null });
+    const cleared = await publicCaller(db).tenant.publicBranding({ orgSlug: f.slug });
+    expect(cleared).toMatchObject({ publicPhone: null, publicEmail: null });
   });
 });

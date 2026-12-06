@@ -50,7 +50,7 @@ export default function StepBrand() {
       return;
     }
     const problem = ![state.accentSoft, state.accentInk].every(isHexColor)
-      ? 'Use a 6-digit hex colour like #0f766e.'
+      ? 'Pick a colour, or type a colour code like #0f766e.'
       : blocked;
     setAccentError(problem);
     if (problem) {

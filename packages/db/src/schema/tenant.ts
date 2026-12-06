@@ -39,6 +39,10 @@ export const tenantSettings = pgTable(
     bookingLayout: text('booking_layout').notNull().default('sidebar'),
     bookingHeadline: text('booking_headline'),
     bookingIntro: text('booking_intro'),
+    // How customers reach the business, shown on the booking, confirmation,
+    // pay and manage-booking pages. Both optional; E.164 phone.
+    publicPhone: text('public_phone'),
+    publicEmail: text('public_email'),
     currency: text('currency').notNull().default('USD'),
     // Per-tenant opt-in flags for MSG91 notifications. UI hides these toggles
     // unless MSG91_AUTH_KEY is configured on the server.

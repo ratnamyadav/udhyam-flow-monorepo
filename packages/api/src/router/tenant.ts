@@ -44,6 +44,8 @@ export const tenantRouter = router({
         bookingLayout: s?.bookingLayout ?? 'sidebar',
         bookingHeadline: s?.bookingHeadline ?? null,
         bookingIntro: s?.bookingIntro ?? null,
+        publicPhone: s?.publicPhone ?? null,
+        publicEmail: s?.publicEmail ?? null,
       };
     }),
 
@@ -79,6 +81,36 @@ export const tenantRouter = router({
         // Booking page copy; null/empty = the profession's default wording.
         bookingHeadline: z.string().trim().max(120).nullable().optional(),
         bookingIntro: z.string().trim().max(600).nullable().optional(),
+        // Shown to customers. Phone needs its country code so tap-to-call
+        // works from anywhere; '' or null clears either.
+        publicPhone: z
+          .string()
+          .trim()
+          .max(24)
+          .refine((v) => v === '' || /^\+[\d\s()-]+$/.test(v), {
+            message: 'Start the phone number with its country code, like +91.',
+          })
+          .refine(
+            (v) =>
+              v === '' || (v.replace(/\D/g, '').length >= 8 && v.replace(/\D/g, '').length <= 15),
+            {
+              message: 'That phone number looks too short or too long.',
+            },
+          )
+          .nullable()
+          .optional(),
+        publicEmail: z
+          .union([
+            z.literal(''),
+            z
+              .string()
+              .trim()
+              .toLowerCase()
+              .email('Enter an email address like name@example.com.')
+              .max(200),
+          ])
+          .nullable()
+          .optional(),
         logoText: z.string().trim().min(1).max(4).optional(),
         // `null` clears the URL (revert to letter badge), undefined leaves it alone.
         logoUrl: z.string().url().nullable().optional(),
@@ -99,6 +131,8 @@ export const tenantRouter = router({
       const patch: typeof input = { ...input };
       if (patch.bookingHeadline === '') patch.bookingHeadline = null;
       if (patch.bookingIntro === '') patch.bookingIntro = null;
+      if (patch.publicPhone === '') patch.publicPhone = null;
+      if (patch.publicEmail === '') patch.publicEmail = null;
 
       // Logos must be files we stored for this org (via the presigned upload)
       // — not arbitrary external URLs.

@@ -2,6 +2,7 @@ import type { TenantTheme } from '@udyamflow/tokens';
 import { cn } from '@udyamflow/ui';
 import type { ReactNode } from 'react';
 import { publicThemeStyle } from '@/lib/theme';
+import { BusinessContact } from './business-contact';
 import { ForceLightScript } from './force-light-script';
 import { PoweredBy } from './powered-by';
 import { TenantMark } from './tenant-mark';
@@ -68,7 +69,14 @@ export function TenantShell({
         <div className={cn('mx-auto', WIDTH[width])}>{children}</div>
       </main>
       <footer className="px-4 pb-4 sm:px-6">
-        <div className={cn('mx-auto', WIDTH[width])}>
+        <div className={cn('mx-auto grid gap-1', WIDTH[width])}>
+          {theme ? (
+            <BusinessContact
+              phone={theme.phone}
+              email={theme.email}
+              lead={`Questions for ${theme.name}?`}
+            />
+          ) : null}
           <PoweredBy />
         </div>
       </footer>

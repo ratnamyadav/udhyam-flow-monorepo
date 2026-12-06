@@ -6,6 +6,7 @@ import { Badge } from '@udyamflow/ui';
 import { eq } from 'drizzle-orm';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { BusinessContact } from '@/components/public/business-contact';
 import { ForceLightScript } from '@/components/public/force-light-script';
 import { PoweredBy } from '@/components/public/powered-by';
 import { loadPublicTenantById } from '@/lib/public-tenant';
@@ -184,7 +185,12 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           <p>This is a computer-generated document and does not require a signature.</p>
         </footer>
       </main>
-      <div className="mx-auto mt-4 max-w-[820px] print:hidden">
+      <div className="mx-auto mt-4 grid max-w-[820px] gap-1 print:hidden">
+        <BusinessContact
+          phone={brand?.theme.phone}
+          email={brand?.theme.email}
+          lead="Questions about this invoice?"
+        />
         <PoweredBy />
       </div>
     </div>

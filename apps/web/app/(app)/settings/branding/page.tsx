@@ -84,6 +84,8 @@ type Draft = Palette & {
   bookingLayout: BookingLayout;
   bookingHeadline: string;
   bookingIntro: string;
+  publicPhone: string;
+  publicEmail: string;
 };
 
 // Tenant data defaults (the colours a new workspace starts with), not chrome.
@@ -99,6 +101,8 @@ const DEFAULT_DRAFT: Draft = {
   bookingLayout: 'sidebar',
   bookingHeadline: '',
   bookingIntro: '',
+  publicPhone: '',
+  publicEmail: '',
 };
 
 type SettingsShape = {
@@ -113,6 +117,8 @@ type SettingsShape = {
   bookingLayout?: string | null;
   bookingHeadline?: string | null;
   bookingIntro?: string | null;
+  publicPhone?: string | null;
+  publicEmail?: string | null;
 };
 
 function draftFromSettings(s: SettingsShape): Draft {
@@ -128,7 +134,28 @@ function draftFromSettings(s: SettingsShape): Draft {
     bookingLayout: isBookingLayout(s.bookingLayout) ? s.bookingLayout : 'sidebar',
     bookingHeadline: s.bookingHeadline ?? '',
     bookingIntro: s.bookingIntro ?? '',
+    publicPhone: s.publicPhone ?? '',
+    publicEmail: s.publicEmail ?? '',
   };
+}
+
+// Mirrors the server's rules, so mistakes show on the field before saving.
+function contactErrors(d: Draft): { phone?: string; email?: string } {
+  const out: { phone?: string; email?: string } = {};
+  const phone = d.publicPhone.trim();
+  if (phone) {
+    const digits = phone.replace(/\D/g, '').length;
+    if (!/^\+[\d\s()-]+$/.test(phone)) {
+      out.phone = 'Start with the country code, like +91.';
+    } else if (digits < 8 || digits > 15) {
+      out.phone = 'That number looks too short or too long.';
+    }
+  }
+  const email = d.publicEmail.trim();
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    out.email = 'Enter an email address like name@example.com.';
+  }
+  return out;
 }
 
 function sameDraft(a: Draft, b: Draft) {
@@ -171,6 +198,7 @@ export default function BrandingSettingsPage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [contactError, setContactError] = useState<{ phone?: string; email?: string }>({});
   const [previewWidth, setPreviewWidth] = useState<'desktop' | 'mobile'>('desktop');
   const advancedRef = useRef<HTMLDetailsElement>(null);
 
@@ -309,9 +337,15 @@ export default function BrandingSettingsPage() {
       ] as const
     ).find(([, v]) => !isHexColor(v));
     if (invalid) {
-      setFormError('Fix the highlighted colour. Colours are 6-digit hex values like #0f766e.');
+      setFormError('One of the colours isn’t complete. Pick it again with the colour picker.');
       if (invalid[0] !== 'accent' && advancedRef.current) advancedRef.current.open = true;
       document.getElementById(invalid[0])?.focus();
+      return;
+    }
+    const contact = contactErrors(draft);
+    setContactError(contact);
+    if (contact.phone || contact.email) {
+      document.getElementById(contact.phone ? 'public-phone' : 'public-email')?.focus();
       return;
     }
     const snapshot = draft;
@@ -328,6 +362,8 @@ export default function BrandingSettingsPage() {
         bookingLayout: snapshot.bookingLayout,
         bookingHeadline: snapshot.bookingHeadline.trim() || null,
         bookingIntro: snapshot.bookingIntro.trim() || null,
+        publicPhone: snapshot.publicPhone.trim() || null,
+        publicEmail: snapshot.publicEmail.trim() || null,
       });
     } catch {
       // Shown via updateSettings.error in the save bar.
@@ -727,6 +763,44 @@ export default function BrandingSettingsPage() {
                     onChange={(e) => set('bookingIntro', e.target.value)}
                     placeholder={introPlaceholder}
                     className="resize-y"
+                  />
+                </Field>
+              </CardBody>
+            </Card>
+
+            <Card>
+              <CardHeader
+                title="How customers reach you"
+                description="Shown on your booking page, confirmations and invoices, so customers can call or write before they turn up. Both are optional."
+              />
+              <CardBody className="space-y-5">
+                <Field
+                  label="Phone"
+                  optional
+                  hint="Include the country code, like +91 98765 43210."
+                  error={contactError.phone}
+                >
+                  <Input
+                    id="public-phone"
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    maxLength={24}
+                    value={draft.publicPhone}
+                    onChange={(e) => set('publicPhone', e.target.value)}
+                    placeholder="+91 98765 43210"
+                  />
+                </Field>
+                <Field label="Email" optional error={contactError.email}>
+                  <Input
+                    id="public-email"
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    maxLength={200}
+                    value={draft.publicEmail}
+                    onChange={(e) => set('publicEmail', e.target.value)}
+                    placeholder="hello@yourbusiness.in"
                   />
                 </Field>
               </CardBody>

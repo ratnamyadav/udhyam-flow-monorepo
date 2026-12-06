@@ -16,6 +16,7 @@ import { composePhone, DIAL_CODES, defaultDialCode, phoneDigits, splitPhone } fr
 import { publicThemeStyle } from '@/lib/theme';
 import { addDaysYmd, ymdInZone } from '@/lib/timezones';
 import { trpc } from '@/lib/trpc/react';
+import { BusinessContact } from '../public/business-contact';
 import { HoldCountdown } from '../public/countdown';
 import { TenantMark } from '../public/tenant-mark';
 import {
@@ -566,6 +567,8 @@ export function BookingInterface({
           <TrustFooter
             className="mt-8"
             businessName={theme.name}
+            phone={theme.phone}
+            email={theme.email}
             address={locations[0]?.address}
             membershipsHref={membershipsHref}
           />
@@ -728,6 +731,7 @@ export function BookingInterface({
             ? `No free times in the next three months. Contact ${theme.name} to book.`
             : `No free times on ${dayLabel(day, locale)}.`}
         </p>
+        {nothingFree ? <BusinessContact phone={theme.phone} email={theme.email} lead="" /> : null}
         {next ? (
           <Button
             type="button"
@@ -947,6 +951,8 @@ export function BookingInterface({
     <TrustFooter
       className="mt-10"
       businessName={theme.name}
+      phone={theme.phone}
+      email={theme.email}
       address={location?.address}
       membershipsHref={membershipsHref}
     />
