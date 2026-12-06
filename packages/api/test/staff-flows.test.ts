@@ -339,6 +339,7 @@ describe('staff push notifications', () => {
       resourceId: f.resourceId,
       locationId: f.locationId,
       customerName: 'Asha Rao',
+      customerPhone: '+91 98765 43210',
       slotStart: start.toISOString(),
     });
 

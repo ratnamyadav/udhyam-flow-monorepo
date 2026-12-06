@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { type Db, isConflictError, schema } from '@udyamflow/db';
-import { and, desc, eq, ilike, or } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { isStateCode, isValidGstin, stateCodeFromGstin } from '../gst/india';
-import { normalizeEmail, normalizePhone } from '../lib/validate';
+import { escapeLike, normalizeEmail, normalizePhone } from '../lib/validate';
 import { router, tenantProcedure } from '../trpc';
 
 export const customerRouter = router({
@@ -21,7 +21,8 @@ export const customerRouter = router({
     .query(({ ctx, input }) => {
       const conditions = [eq(schema.customer.organizationId, ctx.organizationId)];
       if (input.query) {
-        const like = `%${input.query}%`;
+        // `%` / `_` in the search are literal characters, not wildcards.
+        const like = `%${escapeLike(input.query)}%`;
         const filter = or(
           ilike(schema.customer.name, like),
           ilike(schema.customer.email, like),
@@ -36,6 +37,47 @@ export const customerRouter = router({
         .orderBy(desc(schema.customer.lastBookingAt), desc(schema.customer.createdAt))
         .limit(input.limit)
         .offset(input.offset);
+    }),
+
+  // Paged customer list with the total match count, for the owner app's
+  // customers page. Search is a substring of name, email or phone.
+  search: tenantProcedure
+    .input(
+      z
+        .object({
+          query: z.string().trim().max(100).optional(),
+          limit: z.number().int().min(1).max(100).default(50),
+          offset: z.number().int().min(0).default(0),
+        })
+        .default({ limit: 50, offset: 0 }),
+    )
+    .query(async ({ ctx, input }) => {
+      const conditions = [eq(schema.customer.organizationId, ctx.organizationId)];
+      if (input.query) {
+        const like = `%${escapeLike(input.query)}%`;
+        const filter = or(
+          ilike(schema.customer.name, like),
+          ilike(schema.customer.email, like),
+          ilike(schema.customer.phone, like),
+        );
+        if (filter) conditions.push(filter);
+      }
+      const where = and(...conditions);
+      const [items, [total]] = await Promise.all([
+        ctx.db
+          .select()
+          .from(schema.customer)
+          .where(where)
+          .orderBy(
+            desc(schema.customer.lastBookingAt),
+            desc(schema.customer.createdAt),
+            desc(schema.customer.id),
+          )
+          .limit(input.limit)
+          .offset(input.offset),
+        ctx.db.select({ n: count() }).from(schema.customer).where(where),
+      ]);
+      return { items, total: total?.n ?? 0 };
     }),
 
   get: tenantProcedure.input(z.object({ id: z.string() })).query(async ({ ctx, input }) => {
@@ -100,18 +142,38 @@ export const customerRouter = router({
       return { ok: true };
     }),
 
-  listBookings: tenantProcedure.input(z.object({ id: z.string() })).query(({ ctx, input }) =>
-    ctx.db
-      .select()
-      .from(schema.booking)
-      .where(
-        and(
-          eq(schema.booking.customerId, input.id),
-          eq(schema.booking.organizationId, ctx.organizationId),
-        ),
-      )
-      .orderBy(desc(schema.booking.slotStart)),
-  ),
+  // Each booking also carries what was booked, with whom and where (and the
+  // location's timezone, so times render where the appointment happens).
+  listBookings: tenantProcedure
+    .input(z.object({ id: z.string() }))
+    .query(async ({ ctx, input }) => {
+      const rows = await ctx.db
+        .select({
+          booking: schema.booking,
+          serviceName: schema.service.name,
+          resourceName: schema.resource.name,
+          locationName: schema.location.name,
+          timezone: schema.location.timezone,
+        })
+        .from(schema.booking)
+        .innerJoin(schema.location, eq(schema.location.id, schema.booking.locationId))
+        .innerJoin(schema.resource, eq(schema.resource.id, schema.booking.resourceId))
+        .leftJoin(schema.service, eq(schema.service.id, schema.booking.serviceId))
+        .where(
+          and(
+            eq(schema.booking.customerId, input.id),
+            eq(schema.booking.organizationId, ctx.organizationId),
+          ),
+        )
+        .orderBy(desc(schema.booking.slotStart));
+      return rows.map((r) => ({
+        ...r.booking,
+        serviceName: r.serviceName ?? r.booking.serviceSnapshot?.name ?? null,
+        resourceName: r.resourceName,
+        locationName: r.locationName,
+        timezone: r.timezone,
+      }));
+    }),
 });
 
 // Helper used by booking.create — find-or-create a customer by (orgId,

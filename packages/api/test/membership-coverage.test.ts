@@ -209,7 +209,8 @@ describe('membership booking', () => {
       code: 'PRECONDITION_FAILED',
       message: expect.stringMatching(/email or phone/),
     });
-    await expect(book(s, s.covered, {})).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    // No contact at all fails input validation before the membership check.
+    await expect(book(s, s.covered, {})).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(await sessionsUsed(s.cycleId)).toBe(0);
   });
 

@@ -7,6 +7,7 @@ import { type Db, schema } from '@udyamflow/db';
 import { and, eq, inArray } from 'drizzle-orm';
 import { decrypt, encrypt } from '../crypto';
 import { computeGst } from '../gst/tax';
+import { log } from '../lib/log';
 import { refundDuplicatePayment } from '../payments/refunds';
 import { getStripe } from '../stripe';
 import { issueBuiltinInvoice } from './builtin';
@@ -413,7 +414,7 @@ export async function autoInvoiceIfEnabled(db: Db, bookingId: string) {
       send: true,
     });
   } catch (err) {
-    console.error(`[invoicing] auto-invoice failed for booking ${bookingId}:`, err);
+    log.error('invoicing.auto_invoice_failed', { bookingId, err });
   }
 }
 
@@ -491,10 +492,11 @@ export async function syncInvoicePayment(db: Db, bookingId: string): Promise<voi
           eq(schema.invoice.updatedAt, claimedAt),
         ),
       );
-    console.error(
-      `[invoicing] couldn't record payment on ${invoice.provider} invoice ${invoice.id}:`,
+    log.error('invoicing.record_payment_failed', {
+      invoiceId: invoice.id,
+      provider: invoice.provider,
       err,
-    );
+    });
   }
 }
 

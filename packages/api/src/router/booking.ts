@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import {
+  atomic,
   BOOKING_STATUSES,
   type BookingStatus,
   type Db,
@@ -29,6 +30,8 @@ import { z } from 'zod';
 import { locationBillingAccess } from '../billing/service';
 import { verifyBookingManagementToken } from '../booking-management';
 import { syncInvoicePayment } from '../invoicing/issue';
+import { hasCustomerContact } from '../lib/contact';
+import { log } from '../lib/log';
 import { generateSlots, type Interval, overlaps, type Slot } from '../lib/slots';
 import {
   addDaysToDate,
@@ -47,12 +50,13 @@ import {
 } from '../memberships/credits';
 import { notifyCancelled, notifyConfirmed, referenceCodeFor } from '../notify';
 import { resolveMeetingUrl } from '../online';
+import { deliverOutbox, outboxInsert } from '../outbox';
 import { expireStaleHolds, refundBooking } from '../payments/lifecycle';
 import { HOLD_MINUTES, pickProvider } from '../payments/providers';
 import { notifyStaff } from '../push';
 import { enforceRateLimit, ipKeyFromHeaders } from '../rate-limit';
 import { sanitizeSource } from '../source';
-import { publicProcedure, router, tenantProcedure } from '../trpc';
+import { publicProcedure, router, runAfterResponse, tenantProcedure } from '../trpc';
 import { upsertCustomer } from './customer';
 import { timeOffIntervals } from './time-off';
 
@@ -191,7 +195,7 @@ async function takenIntervals(
   excludeBookingId?: string,
 ): Promise<Interval[]> {
   const resourceId = b.resourceId;
-  await expireStaleHolds(db, resourceId);
+  await expireStaleHolds(db, { resourceId });
   const conditions = [
     eq(schema.booking.resourceId, resourceId),
     inArray(schema.booking.status, [...SLOT_BLOCKING_STATUSES]),
@@ -208,7 +212,12 @@ async function takenIntervals(
 
 // Staff can book the slot that is already running (a walk-in at 10:10 takes
 // the 10:00 slot); customers only see slots that haven't started.
-function staffNow(b: Bookable): Date {
+// `allowPast` (recording a walk-in after the fact) opens every slot since
+// the start of today in the location's timezone; the app warns instead.
+function staffNow(b: Bookable, allowPast = false): Date {
+  // One ms before midnight: generateSlots skips slots that start at `now`.
+  if (allowPast)
+    return new Date(dayWindowUtc(todayInTz(b.timezone), b.timezone).start.getTime() - 1);
   return new Date(Date.now() - b.slotMin * 60_000);
 }
 
@@ -243,8 +252,9 @@ async function requireFreeSlot(
   b: Bookable,
   slotStart: Date,
   excludeBookingId?: string,
+  allowPast = false,
 ): Promise<Slot> {
-  const now = staffNow(b);
+  const now = staffNow(b, allowPast);
   const date = formatInTz(slotStart, b.timezone, 'yyyy-MM-dd');
   const candidates = isWithinHorizon(date, b.timezone, new Date())
     ? await candidateSlots(db, b, date, now, [])
@@ -351,7 +361,7 @@ async function loadManagedBooking(
       message: 'This link is invalid or has expired. Contact the business to change your booking.',
     });
   }
-  await expireStaleHolds(ctx.db);
+  await expireStaleHolds(ctx.db, { bookingId: input.bookingId });
   const [booking] = await ctx.db
     .select()
     .from(schema.booking)
@@ -442,25 +452,107 @@ export const bookingRouter = router({
       };
     }),
 
-  create: publicProcedure
+  // Which days in a range have at least one free time, for the booking
+  // page's date strip ("next available", greyed-out full days). One request
+  // per range instead of one listSlots call per day.
+  availableDays: publicProcedure
     .input(
       z.object({
         orgSlug: z.string(),
-        resourceId: z.string(),
         locationId: z.string(),
+        resourceId: z.string(),
         serviceId: z.string().optional(),
-        membershipId: z.string().optional(),
-        customerName: z.string().trim().min(2).max(120),
-        customerEmail: z.email().optional(),
-        customerPhone: z.string().max(32).optional(),
-        slotStart: z.iso.datetime(),
-        // Ignored — the server derives the end from the service duration.
-        slotEnd: z.iso.datetime().optional(),
-        intake: z.record(z.string(), z.unknown()).optional(),
-        // Raw `?source=` / `?utm_source=` from the booking link — sanitized
-        // below (junk becomes null rather than failing the booking).
-        source: z.string().max(200).optional(),
+        from: dateStr,
+        days: z.number().int().min(1).max(42),
       }),
+    )
+    .query(
+      async ({
+        ctx,
+        input,
+      }): Promise<{ timezone: string; days: { date: string; count: number }[] }> => {
+        await enforceRateLimit({
+          key: `days:${ipKeyFromHeaders(ctx.headers)}:${input.orgSlug}`,
+          limit: 30,
+          windowSec: 60,
+        });
+        const resolved = await resolveBookable(ctx.db, input);
+        if (!resolved.ok) return { timezone: 'UTC', days: [] };
+        const b = resolved.value;
+        if (!(await locationBillingAccess(ctx.db, b.orgId, b.locationId))) {
+          return { timezone: b.timezone, days: [] };
+        }
+        const now = new Date();
+        const dates = Array.from({ length: input.days }, (_, i) =>
+          addDaysToDate(input.from, i),
+        ).filter((d) => isWithinHorizon(d, b.timezone, now));
+        const first = dates[0];
+        const last = dates[dates.length - 1];
+        if (!first || !last) return { timezone: b.timezone, days: [] };
+        const hours = await ctx.db
+          .select()
+          .from(schema.resourceHours)
+          .where(eq(schema.resourceHours.resourceId, b.resourceId));
+        const taken = await takenIntervals(ctx.db, b, {
+          start: dayWindowUtc(first, b.timezone).start,
+          end: dayWindowUtc(last, b.timezone).end,
+        });
+        return {
+          timezone: b.timezone,
+          days: dates.map((date) => {
+            const h = hours.find((row) => row.dayOfWeek === dayOfWeek(date));
+            const count = h
+              ? generateSlots({
+                  date,
+                  timezone: b.timezone,
+                  openMin: h.openMin,
+                  closeMin: h.closeMin,
+                  slotMin: b.slotMin,
+                  taken,
+                  now,
+                }).length
+              : 0;
+            return { date, count };
+          }),
+        };
+      },
+    ),
+
+  // Which currencies a paid booking is charged online for (a gateway is
+  // configured), so the booking page can say "Continue to pay ₹800" before
+  // the click. Prices in other currencies are paid at the venue.
+  onlinePayment: publicProcedure
+    .input(z.object({ currencies: z.array(z.string().min(3).max(3)).max(10) }))
+    .query(({ input }): Record<string, boolean> => {
+      const out: Record<string, boolean> = {};
+      for (const c of input.currencies) out[c.toUpperCase()] = pickProvider(c) !== 'none';
+      return out;
+    }),
+
+  create: publicProcedure
+    .input(
+      z
+        .object({
+          orgSlug: z.string(),
+          resourceId: z.string(),
+          locationId: z.string(),
+          serviceId: z.string().optional(),
+          membershipId: z.string().optional(),
+          customerName: z.string().trim().min(2).max(120),
+          customerEmail: z.email().optional(),
+          customerPhone: z.string().max(32).optional(),
+          slotStart: z.iso.datetime(),
+          // Ignored — the server derives the end from the service duration.
+          slotEnd: z.iso.datetime().optional(),
+          intake: z.record(z.string(), z.unknown()).optional(),
+          // Raw `?source=` / `?utm_source=` from the booking link — sanitized
+          // below (junk becomes null rather than failing the booking).
+          source: z.string().max(200).optional(),
+        })
+        .refine(hasCustomerContact, {
+          message: 'Add a phone number or email so the business can reach you.',
+          path: ['customerPhone'],
+        }),
     )
     .mutation(async ({ ctx, input }) => {
       await enforceRateLimit({
@@ -590,8 +682,19 @@ export const bookingRouter = router({
               }
             : null,
         };
-        if (benefit) await insertCoveredBooking(ctx.db, benefit.cycle.id, values);
-        else await ctx.db.insert(schema.booking).values(values);
+        // A confirmed booking and its notification rows commit together
+        // (one db.batch), so a crash can't lose the confirmation.
+        const notices =
+          status === 'confirmed' ? outboxInsert(ctx.db, { id, organizationId: b.orgId }) : null;
+        if (benefit) {
+          await insertCoveredBooking(ctx.db, benefit.cycle.id, values);
+          if (notices) await notices;
+        } else {
+          await atomic(ctx.db, [
+            ctx.db.insert(schema.booking).values(values),
+            ...(notices ? [notices] : []),
+          ]);
+        }
       } catch (err) {
         // The DB constraints are the real race guard — a concurrent booking
         // that slipped past the check above lands here.
@@ -599,10 +702,9 @@ export const bookingRouter = router({
         throw err;
       }
 
-      if (status === 'confirmed') {
-        await notifyConfirmed(ctx.db, id);
-        await notifyStaff(ctx.db, id, 'booked');
-      }
+      // Customer confirmation + staff push, after the response.
+      if (status === 'confirmed')
+        await runAfterResponse(ctx, 'outbox', () => deliverOutbox(ctx.db, { bookingIds: [id] }));
       return {
         id,
         referenceCode: referenceCodeFor(id),
@@ -729,7 +831,7 @@ export const bookingRouter = router({
         limit: 60,
         windowSec: 60,
       });
-      await expireStaleHolds(ctx.db);
+      await expireStaleHolds(ctx.db, { bookingId: input.bookingId });
       const [row] = await ctx.db
         .select({
           booking: schema.booking,
@@ -783,12 +885,31 @@ export const bookingRouter = router({
         and(eq(schema.booking.id, input.id), eq(schema.booking.organizationId, ctx.organizationId)),
       );
     if (!row) throw new TRPCError({ code: 'NOT_FOUND', message: 'Booking not found.' });
+    // The booking's invoice, if one was issued (the owner app's detail view).
+    const [invoice] = await ctx.db
+      .select({
+        id: schema.invoice.id,
+        number: schema.invoice.number,
+        status: schema.invoice.status,
+        provider: schema.invoice.provider,
+        hostedUrl: schema.invoice.hostedUrl,
+      })
+      .from(schema.invoice)
+      .where(
+        and(
+          eq(schema.invoice.bookingId, row.booking.id),
+          eq(schema.invoice.organizationId, ctx.organizationId),
+        ),
+      )
+      .orderBy(desc(schema.invoice.createdAt))
+      .limit(1);
     return {
       ...row.booking,
       resourceName: row.resourceName,
-      serviceName: row.serviceName ?? null,
+      serviceName: row.serviceName ?? row.booking.serviceSnapshot?.name ?? null,
       locationName: row.locationName,
       timezone: row.timezone,
+      invoice: invoice ?? null,
     };
   }),
 
@@ -816,7 +937,7 @@ export const bookingRouter = router({
       const date = input.date ?? todayInTz(timezone);
       const window = dayWindowUtc(date, timezone);
 
-      await expireStaleHolds(ctx.db);
+      await expireStaleHolds(ctx.db, { organizationId: ctx.organizationId });
       const conditions = [
         eq(schema.booking.organizationId, ctx.organizationId),
         gte(schema.booking.slotStart, window.start),
@@ -824,11 +945,16 @@ export const bookingRouter = router({
         notInArray(schema.booking.status, ['cancelled', 'expired']),
       ];
       if (location) conditions.push(eq(schema.booking.locationId, location.id));
-      const bookings = await ctx.db
-        .select()
+      const rows = await ctx.db
+        .select({ booking: schema.booking, serviceName: schema.service.name })
         .from(schema.booking)
+        .leftJoin(schema.service, eq(schema.service.id, schema.booking.serviceId))
         .where(and(...conditions))
         .orderBy(asc(schema.booking.slotStart));
+      const bookings = rows.map((r) => ({
+        ...r.booking,
+        serviceName: r.serviceName ?? r.booking.serviceSnapshot?.name ?? null,
+      }));
       return { timezone, date, bookings };
     }),
 
@@ -839,6 +965,7 @@ export const bookingRouter = router({
           from: z.iso.datetime().optional(),
           to: z.iso.datetime().optional(),
           resourceId: z.string().optional(),
+          locationId: z.string().optional(),
           status: bookingStatus.optional(),
           // Several statuses at once (e.g. the app's "Cancelled" tab also
           // shows expired holds). Combined with `status` if both are given.
@@ -860,11 +987,12 @@ export const bookingRouter = router({
         .default({ limit: 50, offset: 0, order: 'desc' }),
     )
     .query(async ({ ctx, input }) => {
-      await expireStaleHolds(ctx.db);
+      await expireStaleHolds(ctx.db, { organizationId: ctx.organizationId });
       const conditions = [eq(schema.booking.organizationId, ctx.organizationId)];
       if (input.from) conditions.push(gte(schema.booking.slotStart, new Date(input.from)));
       if (input.to) conditions.push(lt(schema.booking.slotStart, new Date(input.to)));
       if (input.resourceId) conditions.push(eq(schema.booking.resourceId, input.resourceId));
+      if (input.locationId) conditions.push(eq(schema.booking.locationId, input.locationId));
       if (input.status) conditions.push(eq(schema.booking.status, input.status));
       if (input.statuses?.length) conditions.push(inArray(schema.booking.status, input.statuses));
       if (input.paymentStatus)
@@ -885,15 +1013,31 @@ export const bookingRouter = router({
 
       // Each row carries its location's timezone so clients render times
       // where the appointment happens, not where the viewer is.
+      // Also the service, team member and location names, so lists can say
+      // what was booked without a second lookup.
       const rows = await ctx.db
-        .select({ booking: schema.booking, timezone: schema.location.timezone })
+        .select({
+          booking: schema.booking,
+          timezone: schema.location.timezone,
+          locationName: schema.location.name,
+          resourceName: schema.resource.name,
+          serviceName: schema.service.name,
+        })
         .from(schema.booking)
         .innerJoin(schema.location, eq(schema.location.id, schema.booking.locationId))
+        .innerJoin(schema.resource, eq(schema.resource.id, schema.booking.resourceId))
+        .leftJoin(schema.service, eq(schema.service.id, schema.booking.serviceId))
         .where(and(...conditions))
         .orderBy(dir(schema.booking.slotStart), dir(schema.booking.id))
         .limit(input.limit)
         .offset(input.offset);
-      return rows.map((r) => ({ ...r.booking, timezone: r.timezone }));
+      return rows.map((r) => ({
+        ...r.booking,
+        timezone: r.timezone,
+        locationName: r.locationName,
+        resourceName: r.resourceName,
+        serviceName: r.serviceName ?? r.booking.serviceSnapshot?.name ?? null,
+      }));
     }),
 
   // --- Staff-side booking (owner app / dashboard) ----------------------------
@@ -909,6 +1053,9 @@ export const bookingRouter = router({
         serviceId: z.string().optional(),
         date: dateStr.optional(),
         excludeBookingId: z.string().optional(),
+        // Also offer slots that already started earlier today (walk-ins
+        // recorded after the fact).
+        allowPast: z.boolean().optional(),
         // Rescheduling keeps the booking's own length even if its service
         // has since been archived or re-timed.
         durationMin: z
@@ -933,7 +1080,7 @@ export const bookingRouter = router({
         input.excludeBookingId,
       );
       return {
-        slots: await candidateSlots(ctx.db, b, date, staffNow(b), taken),
+        slots: await candidateSlots(ctx.db, b, date, staffNow(b, input.allowPast), taken),
         timezone: b.timezone,
         date,
       };
@@ -952,6 +1099,8 @@ export const bookingRouter = router({
         customerPhone: z.string().trim().max(32).optional(),
         slotStart: z.iso.datetime(),
         notifyCustomer: z.boolean().default(true),
+        // See listSlotsForStaff: a slot earlier today is accepted.
+        allowPast: z.boolean().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -965,7 +1114,7 @@ export const bookingRouter = router({
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Please choose a service.' });
       }
       const slotStart = new Date(input.slotStart);
-      const slot = await requireFreeSlot(ctx.db, b, slotStart);
+      const slot = await requireFreeSlot(ctx.db, b, slotStart, undefined, input.allowPast);
 
       const customerId = await upsertCustomer(ctx.db, b.orgId, {
         name: input.customerName,
@@ -974,7 +1123,7 @@ export const bookingRouter = router({
       });
       const id = `bkg_${randomUUID()}`;
       try {
-        await ctx.db.insert(schema.booking).values({
+        const insert = ctx.db.insert(schema.booking).values({
           id,
           organizationId: b.orgId,
           resourceId: b.resourceId,
@@ -1003,11 +1152,20 @@ export const bookingRouter = router({
               }
             : null,
         });
+        // Staff booked it themselves: the customer gets a confirmation (if
+        // asked for), staff don't get a push about their own booking.
+        await atomic(ctx.db, [
+          insert,
+          ...(input.notifyCustomer
+            ? [outboxInsert(ctx.db, { id, organizationId: b.orgId }, ['booking_confirmed'])]
+            : []),
+        ]);
       } catch (err) {
         if (isConflictError(err)) throw slotTakenError();
         throw err;
       }
-      if (input.notifyCustomer) await notifyConfirmed(ctx.db, id);
+      if (input.notifyCustomer)
+        await runAfterResponse(ctx, 'outbox', () => deliverOutbox(ctx.db, { bookingIds: [id] }));
       return { id, referenceCode: referenceCodeFor(id) };
     }),
 
@@ -1140,6 +1298,7 @@ export const bookingRouter = router({
           refundPending = (await refundBooking(ctx.db, booking)).pending;
         } catch (err) {
           refundError = err instanceof Error ? err.message : 'Refund failed.';
+          log.error('booking.cancel_refund_failed', { bookingId: booking.id, err });
         }
       }
       return {

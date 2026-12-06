@@ -1,6 +1,8 @@
 import {
   capturePayment,
+  deliverOutbox,
   getStripe,
+  log,
   markPaymentFailed,
   recordProviderRefund,
   recordRefundTotal,
@@ -81,9 +83,7 @@ async function bookingForSession(event: StripeEvent, session: CheckoutSession) {
         session.amount_total === booking.amountCents &&
         session.currency?.toUpperCase() === booking.currency?.toUpperCase()));
   if (!matches) {
-    console.error(
-      `[stripe] ignoring ${event.type} ${event.id}: does not match booking ${bookingId}`,
-    );
+    log.error('stripe.webhook_mismatch', { eventType: event.type, eventId: event.id, bookingId });
     return null;
   }
   return booking;
@@ -171,6 +171,9 @@ export async function POST(req: NextRequest) {
         provider: 'stripe',
         accountId: event.account ?? null,
       });
+      // Confirmation + staff push from the outbox (a redelivery after a
+      // crash picks up rows a previous delivery left behind).
+      after(() => deliverOutbox(db, { bookingIds: [booking.id] }));
       if (outcome !== 'confirmed' && outcome !== 'already_settled') break;
       if (!latest || latest.status !== 'confirmed') break;
 
@@ -192,7 +195,7 @@ export async function POST(req: NextRequest) {
             await autoInvoiceIfEnabled(db, booking.id);
           }
         } catch (err) {
-          console.error(`[invoicing] post-checkout invoicing failed for ${booking.id}:`, err);
+          log.error('invoicing.post_checkout_failed', { bookingId: booking.id, err });
         }
       });
       break;

@@ -2,8 +2,8 @@ import { TRPCError } from '@trpc/server';
 import { type Db, isConflictError, type PaymentStatus, schema } from '@udyamflow/db';
 import { and, eq, inArray, lt } from 'drizzle-orm';
 import { syncInvoicePayment } from '../invoicing/issue';
-import { notifyConfirmed } from '../notify';
-import { notifyStaff } from '../push';
+import { log } from '../lib/log';
+import { enqueueBookingConfirmed } from '../outbox';
 import type { getStripe } from './providers';
 import {
   refundDuplicatePayment,
@@ -20,14 +20,22 @@ type Booking = typeof schema.booking.$inferSelect;
 
 const SETTLED: PaymentStatus[] = ['paid', 'partially_refunded', 'refunded'];
 
+export type HoldScope = { organizationId?: string; resourceId?: string; bookingId?: string };
+
 // Releases slots whose checkout hold lapsed. Called before any availability
-// check so an abandoned checkout can't block a slot forever.
-export async function expireStaleHolds(db: Db, resourceId?: string): Promise<void> {
+// check (and before showing a booking's status) so an abandoned checkout
+// can't block a slot forever. Pass the narrowest scope the caller is about
+// to read; only the reminders cron sweeps every tenant (no scope). Backed by
+// the partial `booking_hold_expiry_idx`.
+export async function expireStaleHolds(db: Db, scope: HoldScope = {}): Promise<void> {
   const conditions = [
     eq(schema.booking.status, 'pending_payment'),
     lt(schema.booking.holdExpiresAt, new Date()),
   ];
-  if (resourceId) conditions.push(eq(schema.booking.resourceId, resourceId));
+  if (scope.organizationId)
+    conditions.push(eq(schema.booking.organizationId, scope.organizationId));
+  if (scope.resourceId) conditions.push(eq(schema.booking.resourceId, scope.resourceId));
+  if (scope.bookingId) conditions.push(eq(schema.booking.id, scope.bookingId));
   await db
     .update(schema.booking)
     .set({ status: 'expired' })
@@ -92,6 +100,11 @@ export async function markBookingPaid(
   );
 
   if (booking.status === 'pending_payment' || booking.status === 'expired') {
+    // Outbox rows go in before the confirming update: if we crash after it,
+    // the sweep still delivers; if the update loses (cancelled meanwhile,
+    // slot re-booked), delivery sees the booking isn't confirmed and skips.
+    // Idempotent per booking, so redeliveries add nothing.
+    await enqueueBookingConfirmed(db, booking);
     try {
       const updated = await db
         .update(schema.booking)
@@ -107,8 +120,8 @@ export async function markBookingPaid(
         return recordUnwantedPayment(db, booking.id, payment);
       }
       await syncInvoicePayment(db, booking.id);
-      await notifyConfirmed(db, booking.id);
-      await notifyStaff(db, booking.id, 'booked');
+      // Customer confirmation + staff push: delivered from the outbox by the
+      // caller right after it responds (deliverOutbox), or by the cron sweep.
       return 'confirmed';
     } catch (err) {
       if (!isConflictError(err)) throw err;
@@ -134,9 +147,11 @@ export async function markBookingPaid(
     return recordUnwantedPayment(db, booking.id, payment);
   }
 
-  console.error(
-    `[payments] booking ${booking.id} was paid while ${booking.status}; it needs a refund.`,
-  );
+  log.error('payments.paid_while_inactive', {
+    bookingId: booking.id,
+    status: booking.status,
+    hint: 'needs a refund',
+  });
   return recordUnwantedPayment(db, booking.id, payment);
 }
 

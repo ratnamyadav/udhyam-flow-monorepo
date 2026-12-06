@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { atomic, isConflictError, schema } from '@udyamflow/db';
 import { TENANT_THEMES, type TenantId } from '@udyamflow/tokens';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { currency, fontId, hexColor, timeZone } from '../lib/validate';
+import { enforceRateLimit } from '../rate-limit';
 import { protectedProcedure, router, tenantAdminProcedure } from '../trpc';
 
 const brandInput = z.object({
@@ -17,6 +18,20 @@ const brandInput = z.object({
   fontUi: fontId.optional(),
 });
 
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+const slugInput = z
+  .string()
+  .min(2)
+  .max(60)
+  .regex(SLUG_RE, 'Use lowercase letters, numbers and dashes');
+
+// Candidate alternatives for a taken booking link, most natural first.
+function slugCandidates(slug: string): string[] {
+  const base = slug.slice(0, 54).replace(/-+$/, '');
+  return [`${base}-in`, `${base}-online`, ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${base}-${n}`)];
+}
+
 const locationInput = z.object({
   name: z.string().trim().min(2).max(120),
   address: z.string().max(300).optional(),
@@ -25,6 +40,32 @@ const locationInput = z.object({
 });
 
 export const onboardingRouter = router({
+  // Live check while the owner types their booking link in onboarding step 1.
+  // Signed-in only and rate limited per user, so it can't be used to list
+  // every workspace cheaply. Returns one free alternative when taken.
+  slugAvailable: protectedProcedure
+    .input(z.object({ slug: slugInput }))
+    .query(async ({ ctx, input }) => {
+      await enforceRateLimit({
+        key: `slug-check:${ctx.session.user.id}`,
+        limit: 60,
+        windowSec: 60,
+        message: 'Too many checks. Wait a minute, then try again.',
+      });
+      const candidates = [input.slug, ...slugCandidates(input.slug)];
+      const taken = new Set(
+        (
+          await ctx.db
+            .select({ slug: schema.organization.slug })
+            .from(schema.organization)
+            .where(inArray(schema.organization.slug, candidates))
+        ).map((r) => r.slug),
+      );
+      if (!taken.has(input.slug)) return { available: true as const, suggestion: null };
+      const suggestion = candidates.slice(1).find((c) => !taken.has(c)) ?? null;
+      return { available: false as const, suggestion };
+    }),
+
   // Creates the whole workspace in one atomic write — org, owner membership,
   // settings + brand, and locations — and makes it the caller's active org.
   // Previously these were separate client calls, so a failure half-way
@@ -33,11 +74,7 @@ export const onboardingRouter = router({
     .input(
       z.object({
         name: z.string().trim().min(2).max(120),
-        slug: z
-          .string()
-          .min(2)
-          .max(60)
-          .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use lowercase letters, numbers and dashes'),
+        slug: slugInput,
         templateId: z.enum(['doctor', 'teacher', 'sports', 'salon', 'therapist', 'fitness']),
         brand: brandInput.optional(),
         locations: z.array(locationInput).max(20).default([]),

@@ -55,6 +55,7 @@ it('refuses while the closing workspace has upcoming bookings', async () => {
     locationId: f.locationId,
     resourceId: f.resourceId,
     customerName: 'Upcoming Customer',
+    customerPhone: '+91 98765 43210',
     slotStart: slotOn(f, 2, '10:00').start.toISOString(),
   });
   await expect(

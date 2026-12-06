@@ -1,3 +1,5 @@
+import { TRPCError } from '@trpc/server';
+import { log } from '@udyamflow/api';
 import {
   DEFAULT_TALLY_LEDGERS,
   loadExportRows,
@@ -23,8 +25,12 @@ export async function GET(req: NextRequest) {
   if (!orgId) return new Response('No active organization', { status: 412 });
   try {
     await requireOrgAdmin(db, orgId, session.user.id);
-  } catch {
-    return new Response('Only owners and admins can export invoices', { status: 403 });
+  } catch (err) {
+    // Only a membership/role refusal is a 403; a database failure is ours.
+    if (err instanceof TRPCError && err.code === 'FORBIDDEN')
+      return new Response('Only owners and admins can export invoices', { status: 403 });
+    log.error('export.invoices_auth_failed', { orgId, err });
+    return new Response('Export failed. Please try again.', { status: 500 });
   }
 
   const p = req.nextUrl.searchParams;
@@ -41,7 +47,13 @@ export async function GET(req: NextRequest) {
     return new Response('Invalid date range', { status: 400 });
   }
 
-  const rows = await loadExportRows(db, orgId, from, to);
+  let rows: Awaited<ReturnType<typeof loadExportRows>>;
+  try {
+    rows = await loadExportRows(db, orgId, from, to);
+  } catch (err) {
+    log.error('export.invoices_failed', { orgId, format, err });
+    return new Response('Export failed. Please try again.', { status: 500 });
+  }
   const name = `invoices_${fromStr}_${toStr}`;
   if (format === 'csv') {
     return new Response(toCsv(rows), {

@@ -15,4 +15,8 @@ export {
   syncSubscriptionFromCashfree,
 } from './service';
 export { isTerminalSubscriptionStatus, mapSubscriptionStatus } from './status';
-export { parseSubscriptionWebhook, verifyCashfreeSignature } from './webhook';
+export {
+  isFreshWebhookTimestamp,
+  parseSubscriptionWebhook,
+  verifyCashfreeSignature,
+} from './webhook';

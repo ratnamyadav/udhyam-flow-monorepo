@@ -136,6 +136,18 @@ export const booking = pgTable(
     index('booking_org_slot_idx').on(t.organizationId, t.slotStart),
     index('booking_resource_slot_idx').on(t.resourceId, t.slotStart),
     index('booking_customer_idx').on(t.customerId),
+    // expireStaleHolds: only live holds are ever scanned.
+    index('booking_hold_expiry_idx').on(t.holdExpiresAt).where(sql`status = 'pending_payment'`),
+    // Reminder cron: confirmed bookings in the next-day window not yet reminded.
+    index('booking_reminder_due_idx')
+      .on(t.slotStart)
+      .where(sql`status = 'confirmed' AND reminder_sent_at IS NULL`),
+    // WhatsApp label replies: the sender's upcoming confirmed bookings,
+    // matched on the canonical phone digits (SQL twin of
+    // normalizePhoneForMatch, created in migration 0012 / constraints.ts).
+    index('booking_phone_match_idx')
+      .on(sql`normalize_phone_for_match(${t.customerPhone})`, t.slotStart)
+      .where(sql`status = 'confirmed'`),
     // Backstop against two concurrent requests grabbing the same slot. The
     // stronger overlap guard (an exclusion constraint over the time range)
     // lives in migrations/ because drizzle-kit can't express it; see

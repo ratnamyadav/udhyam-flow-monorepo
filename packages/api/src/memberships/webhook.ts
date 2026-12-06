@@ -28,6 +28,18 @@ export function verifyCashfreeSignature(args: {
   return sigBuf.length === expBuf.length && timingSafeEqual(sigBuf, expBuf);
 }
 
+// Same window as the PG webhook: a captured payload (signature and all)
+// can't be replayed later. Cashfree sends seconds or milliseconds.
+export const WEBHOOK_MAX_SKEW_MS = 10 * 60 * 1000;
+
+export function isFreshWebhookTimestamp(timestamp: string | null, now = Date.now()): boolean {
+  if (!timestamp) return false;
+  const n = Number(timestamp);
+  if (!Number.isFinite(n)) return false;
+  const ms = n < 1e12 ? n * 1000 : n;
+  return Math.abs(now - ms) <= WEBHOOK_MAX_SKEW_MS;
+}
+
 export type SubscriptionWebhookPayment = {
   // cf_payment_id, falling back to the merchant payment_id.
   key: string;

@@ -1,6 +1,7 @@
 import 'server-only';
 import { appRouter, createTRPCContext } from '@udyamflow/api';
 import { headers } from 'next/headers';
+import { after } from 'next/server';
 import { cache } from 'react';
 
 // Server-side tRPC caller for use in React Server Components.
@@ -8,7 +9,8 @@ import { cache } from 'react';
 const createContext = cache(async () => {
   const reqHeaders = new Headers(await headers());
   reqHeaders.set('x-trpc-source', 'rsc');
-  return createTRPCContext({ headers: reqHeaders });
+  // Deferred work (outbox delivery) runs after the render, like the route.
+  return createTRPCContext({ headers: reqHeaders, defer: (task) => after(task) });
 });
 
 export const trpcServer = cache(async () => appRouter.createCaller(await createContext()));

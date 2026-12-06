@@ -71,6 +71,7 @@ describe('roles', () => {
       resourceId: f.resourceId,
       locationId: f.locationId,
       customerName: 'Walk In',
+      customerPhone: '+91 98765 43210',
       slotStart: start.toISOString(),
     });
     await expect(member.booking.markComplete({ id: b.id })).resolves.toMatchObject({ ok: true });

@@ -1,5 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { TRPCError } from '@trpc/server';
+import { log } from '../lib/log';
 
 // Tool results are compact JSON text — every MCP client renders it and
 // models read it well.
@@ -16,7 +17,7 @@ export async function run(fn: () => Promise<unknown>): Promise<CallToolResult> {
     if (err instanceof TRPCError) {
       return { isError: true, content: [{ type: 'text', text: err.message }] };
     }
-    console.error('[mcp] tool failed', err);
+    log.error('mcp.tool_failed', { err });
     return {
       isError: true,
       content: [{ type: 'text', text: 'Something went wrong. Try again in a moment.' }],

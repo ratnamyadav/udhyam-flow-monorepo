@@ -5,6 +5,8 @@
 
 import { TRPCError } from '@trpc/server';
 import { env } from './env';
+import { log } from './lib/log';
+import { RATE_LIMIT_TIMEOUT_MS } from './lib/timeouts';
 
 type Bucket = { count: number; resetAt: number };
 const memoryBuckets = new Map<string, Bucket>();
@@ -23,6 +25,9 @@ async function takeUpstash(key: string, limit: number, windowSec: number): Promi
       ['INCR', `rl:${key}`],
       ['EXPIRE', `rl:${key}`, windowSec, 'NX'],
     ]),
+    // A slow Upstash must not stall every public endpoint: give up quickly
+    // and fall back to the per-instance store below.
+    signal: AbortSignal.timeout(RATE_LIMIT_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`Upstash responded ${res.status}`);
   const [incrResult] = (await res.json()) as Array<{ result: number }>;
@@ -37,9 +42,9 @@ function sweepMemory(now: number) {
 
 function takeMemory(key: string, limit: number, windowSec: number): boolean {
   if (!warnedAboutMemory && env.NODE_ENV === 'production') {
-    console.warn(
-      '[rate-limit] Using in-memory bucket store in production — set UPSTASH_REDIS_REST_URL for cross-instance limits.',
-    );
+    log.warn('rate_limit.memory_store_in_production', {
+      hint: 'Set UPSTASH_REDIS_REST_URL for cross-instance limits.',
+    });
     warnedAboutMemory = true;
   }
   const now = Date.now();
@@ -65,7 +70,7 @@ export async function enforceRateLimit(args: {
       allowed = await takeUpstash(args.key, args.limit, args.windowSec);
     } catch (err) {
       // Degrade to per-instance limiting rather than no limiting at all.
-      console.error('[rate-limit] Upstash unavailable, using memory store', err);
+      log.error('rate_limit.upstash_unavailable', { err });
       allowed = takeMemory(args.key, args.limit, args.windowSec);
     }
   } else {

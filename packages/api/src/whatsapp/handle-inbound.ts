@@ -1,11 +1,17 @@
 import { type Db, schema } from '@udyamflow/db';
 import { sendWhatsAppText } from '@udyamflow/notifications';
-import { and, eq, gt, gte } from 'drizzle-orm';
+import { and, eq, gt, gte, sql } from 'drizzle-orm';
+import { log } from '../lib/log';
 import { releaseMembershipCredit } from '../memberships/credits';
 import { notifyCancelled } from '../notify';
 import { notifyStaff } from '../push';
 import { bookingUrlFor } from '../source';
-import { type InboundReply, parseInboundWhatsApp, phonesMatch } from './inbound';
+import {
+  type InboundReply,
+  normalizePhoneForMatch,
+  parseInboundWhatsApp,
+  phonesMatch,
+} from './inbound';
 import { formatWhen } from './reminders';
 
 // Acts on a customer's reply to the reminder. Every path is best-effort and
@@ -60,17 +66,22 @@ async function findBooking(db: Db, reply: InboundReply, now: Date): Promise<Book
     const [row] = await base.where(eq(schema.booking.id, reply.bookingId));
     return row ?? null;
   }
-  const recent = await base
+  // Matched in SQL on the canonical digits (normalize_phone_for_match is
+  // the SQL twin of normalizePhoneForMatch, backed by an expression index).
+  const phoneKey = normalizePhoneForMatch(reply.from);
+  if (!phoneKey) return null;
+  const [row] = await base
     .where(
       and(
         eq(schema.booking.status, 'confirmed'),
+        sql`normalize_phone_for_match(${schema.booking.customerPhone}) = ${phoneKey}`,
         gt(schema.booking.slotStart, now),
         gte(schema.booking.reminderSentAt, new Date(now.getTime() - RECENT_REMINDER_MS)),
       ),
     )
     .orderBy(schema.booking.slotStart)
-    .limit(500);
-  return recent.find((r) => phonesMatch(reply.from, r.customerPhone)) ?? null;
+    .limit(1);
+  return row ?? null;
 }
 
 export async function handleInboundWhatsApp(
@@ -86,7 +97,7 @@ export async function handleInboundWhatsApp(
   const booking = await findBooking(db, reply, now);
   if (!booking) return { outcome: 'not_found' };
   if (!phonesMatch(reply.from, booking.customerPhone)) {
-    console.warn('whatsapp inbound: sender does not match booking phone', booking.id);
+    log.warn('whatsapp.inbound.phone_mismatch', { bookingId: booking.id });
     return { outcome: 'phone_mismatch', bookingId: booking.id };
   }
 
@@ -96,7 +107,7 @@ export async function handleInboundWhatsApp(
   // messaged us moments ago (Meta's 24h customer-service window).
   const reply_ = (text: string) =>
     sendText({ to: reply.from!, text }).catch((err: unknown) =>
-      console.error('whatsapp inbound: reply failed', booking.id, err),
+      log.error('whatsapp.inbound.reply_failed', { bookingId: booking.id, err }),
     );
 
   if (reply.action === 'confirm') {

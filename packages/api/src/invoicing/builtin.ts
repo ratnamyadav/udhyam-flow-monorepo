@@ -11,6 +11,7 @@ import { sendEmail } from '@udyamflow/notifications';
 import { sql } from 'drizzle-orm';
 import { env } from '../env';
 import { financialYear, formatInr, formatInvoiceNumber } from '../gst/tax';
+import { log } from '../lib/log';
 import type { InvoiceDraft, IssuedInvoice } from './types';
 
 const APP_URL = env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
@@ -70,7 +71,7 @@ export async function issueBuiltinInvoice(
 <p>Your ${title.toLowerCase()} <strong>${number}</strong> for ${escapeHtml(draft.line.name)} (${amount}) is ready.</p>
 <p><a href="${hostedUrl}">View / download ${title.toLowerCase()}</a></p>
 <p>— ${escapeHtml(args.businessName)}</p>`,
-    }).catch((err) => console.error(`[invoicing] invoice email failed for ${number}:`, err));
+    }).catch((err) => log.error('invoicing.email_failed', { number, err }));
   }
 
   return {

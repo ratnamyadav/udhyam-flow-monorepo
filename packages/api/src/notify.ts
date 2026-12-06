@@ -1,15 +1,39 @@
 import { type Db, schema } from '@udyamflow/db';
-import { isMsg91Configured, sendEmail, sendSMS, sendWhatsApp } from '@udyamflow/notifications';
+import { isMsg91Configured } from '@udyamflow/notifications';
+import { type Delivery, Notifier } from '@udyamflow/notifications/effect';
 import { eq } from 'drizzle-orm';
+import { Effect, Result } from 'effect';
 import { bookingManagementUrl } from './booking-management';
+import { type ProviderCallError, ProviderUnavailable } from './effect/errors';
+import { appRuntime } from './effect/runtime';
 import { env } from './env';
+import { log } from './lib/log';
 import { formatInTz } from './lib/time';
 import { escapeHtml } from './lib/validate';
 
-// Customer-facing booking notifications. Every function swallows its own
-// errors: a failed SMS must never roll back or fail a booking write. Callers
-// await them (rather than fire-and-forget) because serverless runtimes may
-// freeze the instance as soon as the response is sent.
+// Customer-facing booking notifications. Channels (email, SMS, WhatsApp) go
+// out concurrently; each has its own timeout, and email — the only channel
+// with an idempotency key — is retried by the HTTP layer. The result is a
+// typed outcome per channel: the notification outbox records it and retries
+// only the channels that failed with a retryable error.
+//
+// The Promise wrappers (`notifyConfirmed`, `notifyCancelled`) never throw: a
+// failed SMS must never roll back or fail a booking write. They log failed
+// channels instead.
+
+export type Channel = 'email' | 'sms' | 'whatsapp';
+
+export type ChannelOutcome =
+  | { status: 'sent' | 'logged' }
+  | { status: 'rejected' | 'unavailable' | 'conflict'; error: ProviderCallError };
+
+export type NoticeResult = {
+  /** False when the booking no longer exists. */
+  found: boolean;
+  channels: Partial<Record<Channel, ChannelOutcome>>;
+};
+
+const CHANNEL_TIMEOUT = '15 seconds';
 
 export function referenceCodeFor(bookingId: string): string {
   return bookingId.slice(-6).toUpperCase();
@@ -51,16 +75,68 @@ function emailShell(title: string, body: string): string {
   `.trim();
 }
 
+type ChannelSends = Partial<Record<Channel, Effect.Effect<Delivery, ProviderCallError, Notifier>>>;
+
+// Runs the channels concurrently, each bounded by a timeout, and collects a
+// typed outcome per channel (never fails).
+function sendChannels(sends: ChannelSends) {
+  const bounded = Object.fromEntries(
+    Object.entries(sends).map(([channel, send]) => [
+      channel,
+      send!.pipe(
+        Effect.timeoutOrElse({
+          duration: CHANNEL_TIMEOUT,
+          orElse: () =>
+            Effect.fail(
+              new ProviderUnavailable({
+                provider: channel,
+                message: `${channel} notification timed out after ${CHANNEL_TIMEOUT}`,
+              }),
+            ),
+        }),
+      ),
+    ]),
+  ) as Record<string, Effect.Effect<Delivery, ProviderCallError, Notifier>>;
+  return Effect.all(bounded, { concurrency: 'unbounded', mode: 'result' }).pipe(
+    Effect.map((results) => {
+      const channels: Partial<Record<Channel, ChannelOutcome>> = {};
+      for (const [channel, result] of Object.entries(results)) {
+        channels[channel as Channel] = Result.isSuccess(result)
+          ? { status: result.success }
+          : {
+              status:
+                result.failure._tag === 'ProviderRejected'
+                  ? 'rejected'
+                  : result.failure._tag === 'ProviderConflict'
+                    ? 'conflict'
+                    : 'unavailable',
+              error: result.failure,
+            };
+      }
+      return channels;
+    }),
+  );
+}
+
+export type ConfirmedOptions = {
+  rescheduled?: boolean;
+  /** Channels already delivered by an earlier attempt (outbox retries). */
+  skip?: ReadonlySet<Channel>;
+  /** Prefix for provider idempotency keys (e.g. the outbox row id). */
+  idempotencyKey?: string;
+};
+
 // `rescheduled`: staff moved the booking. SMS / WhatsApp reuse the
 // confirmation templates (they state the new time); the email says so.
-export async function notifyConfirmed(
+export function notifyConfirmedEffect(
   db: Db,
   bookingId: string,
-  opts: { rescheduled?: boolean } = {},
-): Promise<void> {
-  try {
-    const row = await loadBookingForNotice(db, bookingId);
-    if (!row) return;
+  opts: ConfirmedOptions = {},
+): Effect.Effect<NoticeResult, never, Notifier> {
+  return Effect.gen(function* () {
+    const row = yield* Effect.promise(() => loadBookingForNotice(db, bookingId));
+    if (!row) return { found: false, channels: {} };
+    const notifier = yield* Notifier;
     const b = row.booking;
     const when = formatInTz(b.slotStart, row.timezone, 'd MMM yyyy, HH:mm');
     const ref = referenceCodeFor(b.id);
@@ -71,10 +147,16 @@ export async function notifyConfirmed(
     // Lets the customer change the time or cancel; email only, because the
     // SMS / WhatsApp texts are fixed, pre-approved templates.
     const manageUrl = bookingManagementUrl(b.id, b.slotStart);
+    // One key per booking time: a retry (or a second delivery of the same
+    // reschedule) never emails twice.
+    const emailKey = `${opts.idempotencyKey ?? `${opts.rescheduled ? 'rescheduled' : 'confirmed'}:${b.id}`}:${b.slotStart.getTime()}:email`;
+    const skip = opts.skip ?? new Set<Channel>();
+    const sends: ChannelSends = {};
 
-    if (b.customerEmail) {
-      await sendEmail({
+    if (b.customerEmail && !skip.has('email')) {
+      sends.email = notifier.email({
         to: b.customerEmail,
+        idempotencyKey: emailKey,
         subject: opts.rescheduled
           ? `New time: ${when} — ${row.orgName}`
           : link
@@ -99,42 +181,46 @@ export async function notifyConfirmed(
           }
           <p style="color:#9a978f;font-size:12px;">Reference: ${ref}</p>`,
         ),
-      }).catch((err) => console.error('confirmation email failed', err));
+      });
     }
-
-    if (b.customerPhone && row.enableSms) {
-      await sendSMS({
+    if (b.customerPhone && row.enableSms && !skip.has('sms')) {
+      sends.sms = notifier.sms({
         to: b.customerPhone,
         body: `Hi ${name}, your appointment with ${row.resourceName} on ${when} is confirmed. Ref: ${ref}${link ? ` Join: ${link}` : ''}`,
         variables: { name, resource: row.resourceName, when, ref, ...(link ? { link } : {}) },
-      }).catch((err) => console.error('confirmation SMS failed', err));
+      });
     }
-    if (b.customerPhone && row.enableWhatsapp) {
+    if (b.customerPhone && row.enableWhatsapp && !skip.has('whatsapp')) {
       // Online bookings use `booking_confirmed_online`: same four body
       // params as `booking_confirmed` plus {{5}} = join link.
-      await sendWhatsApp({
+      sends.whatsapp = notifier.whatsApp({
         to: b.customerPhone,
         template: link ? 'booking_confirmed_online' : 'booking_confirmed',
         params: [name, row.resourceName, when, ref, ...(link ? [link] : [])],
-      }).catch((err) => console.error('confirmation WhatsApp failed', err));
+      });
     }
-  } catch (err) {
-    console.error('notifyConfirmed failed', err);
-  }
+    return { found: true, channels: yield* sendChannels(sends) };
+  });
 }
 
-export async function notifyCancelled(db: Db, bookingId: string): Promise<void> {
-  try {
-    const row = await loadBookingForNotice(db, bookingId);
-    if (!row) return;
+export function notifyCancelledEffect(
+  db: Db,
+  bookingId: string,
+): Effect.Effect<NoticeResult, never, Notifier> {
+  return Effect.gen(function* () {
+    const row = yield* Effect.promise(() => loadBookingForNotice(db, bookingId));
+    if (!row) return { found: false, channels: {} };
+    const notifier = yield* Notifier;
     const b = row.booking;
     const when = formatInTz(b.slotStart, row.timezone, 'd MMM yyyy, HH:mm');
     const ref = referenceCodeFor(b.id);
     const name = firstName(b.customerName);
+    const sends: ChannelSends = {};
 
     if (b.customerEmail) {
-      await sendEmail({
+      sends.email = notifier.email({
         to: b.customerEmail,
+        idempotencyKey: `cancelled:${b.id}:email`,
         subject: `Booking cancelled — ${row.orgName}`,
         html: emailShell(
           'Your booking was cancelled',
@@ -144,7 +230,7 @@ export async function notifyCancelled(db: Db, bookingId: string): Promise<void> 
           </p>
           <p style="color:#9a978f;font-size:12px;">Reference: ${ref}</p>`,
         ),
-      }).catch((err) => console.error('cancellation email failed', err));
+      });
     }
 
     if (b.customerPhone && row.enableSms) {
@@ -152,24 +238,64 @@ export async function notifyCancelled(db: Db, bookingId: string): Promise<void> 
       // cancellation template we'd send the "confirmed" text — skip instead.
       const templateId = env.MSG91_SMS_CANCEL_TEMPLATE_ID;
       if (isMsg91Configured() && !templateId) {
-        console.warn('Skipping cancellation SMS: MSG91_SMS_CANCEL_TEMPLATE_ID is not set');
+        log.warn('notify.cancel_sms_skipped', {
+          bookingId: b.id,
+          reason: 'MSG91_SMS_CANCEL_TEMPLATE_ID is not set',
+        });
       } else {
-        await sendSMS({
+        sends.sms = notifier.sms({
           to: b.customerPhone,
           body: `Hi ${name}, your appointment on ${when} has been cancelled. Please rebook if needed. Ref: ${ref}`,
           variables: { name, resource: row.resourceName, when, ref },
           templateId,
-        }).catch((err) => console.error('cancellation SMS failed', err));
+        });
       }
     }
     if (b.customerPhone && row.enableWhatsapp) {
-      await sendWhatsApp({
+      sends.whatsapp = notifier.whatsApp({
         to: b.customerPhone,
         template: 'booking_cancelled',
         params: [name, when],
-      }).catch((err) => console.error('cancellation WhatsApp failed', err));
+      });
     }
-  } catch (err) {
-    console.error('notifyCancelled failed', err);
+    return { found: true, channels: yield* sendChannels(sends) };
+  });
+}
+
+function logFailures(event: string, bookingId: string, result: NoticeResult) {
+  for (const [channel, outcome] of Object.entries(result.channels)) {
+    if (outcome && 'error' in outcome)
+      log.error(event, { bookingId, channel, status: outcome.status, err: outcome.error });
   }
+}
+
+async function runNotice(
+  event: string,
+  bookingId: string,
+  effect: Effect.Effect<NoticeResult, never, Notifier>,
+): Promise<NoticeResult> {
+  try {
+    const result = await appRuntime().runPromise(effect);
+    logFailures(event, bookingId, result);
+    return result;
+  } catch (err) {
+    log.error(event, { bookingId, err });
+    return { found: false, channels: {} };
+  }
+}
+
+export function notifyConfirmed(
+  db: Db,
+  bookingId: string,
+  opts: ConfirmedOptions = {},
+): Promise<NoticeResult> {
+  return runNotice(
+    'notify.confirmed_failed',
+    bookingId,
+    notifyConfirmedEffect(db, bookingId, opts),
+  );
+}
+
+export function notifyCancelled(db: Db, bookingId: string): Promise<NoticeResult> {
+  return runNotice('notify.cancelled_failed', bookingId, notifyCancelledEffect(db, bookingId));
 }

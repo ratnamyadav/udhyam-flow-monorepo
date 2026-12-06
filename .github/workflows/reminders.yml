@@ -1,7 +1,10 @@
 name: Booking reminders
 
 # Hourly trigger for /api/cron/reminders (WhatsApp/SMS reminders ~24h before
-# each confirmed booking). Lives here rather than in a Vercel cron because
+# each confirmed booking, plus the notification-outbox sweep and the
+# platform-wide hold expiry). The run warns when the endpoint reports it was
+# saturated (more reminders due than one run could send) or that outbox
+# notifications failed for good. Lives here rather than in a Vercel cron because
 # Vercel's Hobby plan only allows daily crons — and the reminder window is
 # ±1h around the 24h mark, so it needs an hourly run.
 #
@@ -33,7 +36,14 @@ jobs:
             echo "::notice::REMINDERS_APP_URL / CRON_SECRET secrets not set — skipping."
             exit 0
           fi
-          curl --fail-with-body --silent --show-error --max-time 60 \
+          body=$(curl --fail-with-body --silent --show-error --max-time 90 \
             --retry 2 --retry-all-errors \
             -H "Authorization: Bearer $CRON_SECRET" \
-            "${APP_URL%/}/api/cron/reminders"
+            "${APP_URL%/}/api/cron/reminders")
+          echo "$body"
+          if [ "$(echo "$body" | jq -r '.saturated // false')" = "true" ]; then
+            echo "::warning::Reminder run saturated: $(echo "$body" | jq -c '{scanned, sent, failed, deferred}')"
+          fi
+          if [ "$(echo "$body" | jq -r '.outbox.failed // 0')" != "0" ]; then
+            echo "::warning::Notification outbox gave up on $(echo "$body" | jq -r '.outbox.failed') message(s) this run."
+          fi

@@ -29,6 +29,7 @@ async function createBooking(price = 2500) {
     resourceId: f.resourceId,
     serviceId,
     customerName: 'Launch Customer',
+    customerPhone: '+91 98765 43210',
     slotStart: start.toISOString(),
   });
   return { f, b, serviceId };

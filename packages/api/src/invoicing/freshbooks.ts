@@ -14,6 +14,7 @@
 // persist the new pair before doing anything else.
 
 import { env } from '../env';
+import { providerSignal } from '../lib/timeouts';
 import { centsToDecimalString, isoDate } from './money';
 import type { InvoiceDraft, InvoicePayment, IssuedInvoice } from './types';
 
@@ -120,6 +121,7 @@ export async function exchangeFreshbooksToken(
       redirect_uri: args.redirectUri,
       ...grant,
     }),
+    signal: providerSignal(),
   });
   const body = await readJson(res);
   if (!res.ok) {
@@ -160,6 +162,7 @@ export class FreshBooksClient {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: providerSignal(),
     });
     const json = await readJson(res);
     if (!res.ok) {

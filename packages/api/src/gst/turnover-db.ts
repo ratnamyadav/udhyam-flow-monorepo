@@ -1,7 +1,9 @@
 // Financial-year turnover per store, from payments taken through
-// UdyamFlow: paid INR bookings (at their service price) plus paid INR
-// membership debits. Refunded bookings drop out because their status
-// changes to `refunded`.
+// UdyamFlow: what was actually charged on paid and partially refunded INR
+// bookings, net of refunds, plus paid INR membership debits. The charge is
+// the booking's own price snapshot (`amount_cents`); only bookings made
+// before snapshots existed fall back to the catalog price. Fully refunded
+// bookings contribute nothing.
 
 import { type Db, schema } from '@udyamflow/db';
 import { and, eq, gte, inArray, lt, sql } from 'drizzle-orm';
@@ -24,14 +26,14 @@ export async function getFyTurnover(
     db
       .select({
         orgId: schema.booking.organizationId,
-        cents: sql<string>`coalesce(sum(${schema.service.priceCents}), 0)`,
+        cents: sql<string>`coalesce(sum(greatest(0, coalesce(${schema.booking.amountCents}, ${schema.service.priceCents}, 0) - ${schema.booking.refundedCents})), 0)`,
       })
       .from(schema.booking)
-      .innerJoin(schema.service, eq(schema.service.id, schema.booking.serviceId))
+      .leftJoin(schema.service, eq(schema.service.id, schema.booking.serviceId))
       .where(
         and(
-          eq(schema.booking.paymentStatus, 'paid'),
-          eq(schema.service.currency, 'INR'),
+          inArray(schema.booking.paymentStatus, ['paid', 'partially_refunded']),
+          sql`coalesce(${schema.booking.currency}, ${schema.service.currency}) = 'INR'`,
           gte(schema.booking.slotStart, start),
           lt(schema.booking.slotStart, end),
           bookingOrg,

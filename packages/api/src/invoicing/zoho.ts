@@ -10,6 +10,7 @@
 // on refresh (unlike FreshBooks). Every Books call needs `organization_id`.
 
 import { env } from '../env';
+import { providerSignal } from '../lib/timeouts';
 import { isoDate } from './money';
 import type { InvoiceDraft, InvoicePayment, IssuedInvoice } from './types';
 
@@ -114,6 +115,7 @@ export async function exchangeZohoToken(
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params.toString(),
+    signal: providerSignal(),
   });
   const json = (await res.json().catch(() => ({}))) as {
     access_token?: string;
@@ -193,6 +195,7 @@ export class ZohoBooksClient {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: providerSignal(),
     });
     const json = (await res.json().catch(() => ({}))) as { code?: number; message?: string };
     // Books returns `code: 0` on success, non-zero with a message otherwise.

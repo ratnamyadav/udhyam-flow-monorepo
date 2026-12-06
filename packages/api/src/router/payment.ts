@@ -1,12 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import { type PaymentStatus, schema } from '@udyamflow/db';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   CashfreeError,
-  cashfreeCheckoutUrl,
   cashfreeConfigured,
-  cashfreeCreateOrder,
   cashfreeCreateVendor,
   cashfreeFetchVendor,
   vendorIdForOrg,
@@ -14,16 +12,7 @@ import {
 import { isValidGstin, isValidIfsc, isValidPan, normalizeIndianMobile } from '../gst/india';
 import { openBookingCheckout } from '../payments/checkout';
 import { expireStaleHolds, refundBooking } from '../payments/lifecycle';
-import {
-  APP_URL,
-  CHECKOUT_SESSION_MINUTES,
-  cashfreeOrderId,
-  cashfreeVendorFor,
-  getStripe,
-  HOLD_MINUTES,
-  pickProvider,
-  stripeConnectAccountFor,
-} from '../payments/providers';
+import { APP_URL, getStripe, pickProvider } from '../payments/providers';
 import { submitRefund } from '../payments/refunds';
 import { enforceRateLimit, ipKeyFromHeaders } from '../rate-limit';
 import { publicProcedure, router, tenantAdminProcedure, tenantProcedure } from '../trpc';
@@ -71,7 +60,7 @@ export const paymentRouter = router({
         limit: 10,
         windowSec: 60,
       });
-      await expireStaleHolds(ctx.db);
+      await expireStaleHolds(ctx.db, { bookingId: input.bookingId });
 
       const [row] = await ctx.db
         .select({
@@ -138,14 +127,20 @@ export const paymentRouter = router({
 
     let accountId = tenant?.accountId ?? null;
     if (!accountId) {
-      const account = await stripe.accounts.create({
-        type: 'express',
-        metadata: { organizationId: ctx.organizationId },
-        capabilities: {
-          card_payments: { requested: true },
-          transfers: { requested: true },
+      // Keyed per tenant: a double click or a retry after a timeout returns
+      // the same account instead of creating a second one (Stripe keeps
+      // keys for 24h; after that the stored account id is reused).
+      const account = await stripe.accounts.create(
+        {
+          type: 'express',
+          metadata: { organizationId: ctx.organizationId },
+          capabilities: {
+            card_payments: { requested: true },
+            transfers: { requested: true },
+          },
         },
-      });
+        { idempotencyKey: `connect-account:${ctx.organizationId}` },
+      );
       accountId = account.id;
       await ctx.db
         .insert(schema.tenantSettings)

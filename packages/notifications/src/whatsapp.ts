@@ -1,3 +1,7 @@
+import { Effect } from 'effect';
+import { errorForStatus, type ProviderCallError } from './effect/errors';
+import { type HttpService, makeHttp } from './effect/http';
+import type { Delivery } from './email';
 import { env } from './env';
 
 // MSG91 WhatsApp sender. Uses MSG91's WhatsApp Business API. Falls back to
@@ -22,7 +26,7 @@ export type WhatsAppButton =
   // (e.g. `https://app.udyamflow.com/pay/{{1}}`), we only send the suffix.
   | { type: 'url'; suffix: string };
 
-type SendWhatsAppArgs = {
+export type SendWhatsAppArgs = {
   to: string;
   // The pre-approved WhatsApp template name (Meta requires templates for
   // outbound business-initiated messages).
@@ -115,73 +119,104 @@ export function buildWhatsAppTemplatePayload(args: {
   };
 }
 
-export async function sendWhatsApp(
+function sendOk(status: number, text: string, label: string) {
+  return status >= 200 && status < 300
+    ? Effect.succeed('sent' as const)
+    : Effect.fail(
+        errorForStatus({
+          provider: 'msg91',
+          status,
+          message: `${label} failed (${status}): ${text}`,
+          body: text,
+        }),
+      );
+}
+
+// MSG91 has no idempotency key: sends are never retried at the HTTP level.
+export function whatsAppEffect(
+  http: HttpService,
   { to, template, params, buttons }: SendWhatsAppArgs,
-  opts: SendOptions = {},
-): Promise<void> {
-  const authKey = env.MSG91_AUTH_KEY;
-  const integratedNumber = env.MSG91_WHATSAPP_INTEGRATED_NUMBER;
+): Effect.Effect<Delivery, ProviderCallError> {
+  return Effect.suspend(() => {
+    const authKey = env.MSG91_AUTH_KEY;
+    const integratedNumber = env.MSG91_WHATSAPP_INTEGRATED_NUMBER;
 
-  if (!authKey || !integratedNumber) {
-    console.log('────── whatsapp (no MSG91 config) ──────');
-    console.log(`To:       ${to}`);
-    console.log(`Template: ${template}`);
-    console.log(`Params:`, params);
-    if (buttons?.length) console.log('Buttons:', buttons);
-    console.log('────────────────────────────────────────');
-    return;
-  }
+    if (!authKey || !integratedNumber) {
+      return Effect.sync(() => {
+        console.log('────── whatsapp (no MSG91 config) ──────');
+        console.log(`To:       ${to}`);
+        console.log(`Template: ${template}`);
+        console.log(`Params:`, params);
+        if (buttons?.length) console.log('Buttons:', buttons);
+        console.log('────────────────────────────────────────');
+        return 'logged' as const;
+      });
+    }
 
-  const body = buildWhatsAppTemplatePayload({
-    integratedNumber,
-    recipient: normalizeWhatsAppNumber(to),
-    template,
-    params,
-    buttons,
+    const body = buildWhatsAppTemplatePayload({
+      integratedNumber,
+      recipient: normalizeWhatsAppNumber(to),
+      template,
+      params,
+      buttons,
+    });
+    return http
+      .request({
+        provider: 'msg91',
+        method: 'POST',
+        url: BULK_URL,
+        headers: { authkey: authKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      .pipe(Effect.flatMap((res) => sendOk(res.status, res.text, 'MSG91 WhatsApp')));
   });
-  const doFetch = opts.fetch ?? fetch;
-  const res = await doFetch(BULK_URL, {
-    method: 'POST',
-    headers: { authkey: authKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`MSG91 WhatsApp failed (${res.status}): ${text}`);
-  }
+}
+
+export async function sendWhatsApp(args: SendWhatsAppArgs, opts: SendOptions = {}): Promise<void> {
+  await Effect.runPromise(whatsAppEffect(makeHttp({ fetch: opts.fetch }), args));
 }
 
 // Free-form session text. Only deliverable inside Meta's 24h customer-service
 // window (i.e. as a reply to something the customer just sent us) — use a
 // template for anything business-initiated. Mirrors the SDK's shape: MSG91
 // takes session-message fields as query params on the non-bulk endpoint.
-export async function sendWhatsAppText(
+export function whatsAppTextEffect(
+  http: HttpService,
   { to, text }: { to: string; text: string },
+): Effect.Effect<Delivery, ProviderCallError> {
+  return Effect.suspend(() => {
+    const authKey = env.MSG91_AUTH_KEY;
+    const integratedNumber = env.MSG91_WHATSAPP_INTEGRATED_NUMBER;
+
+    if (!authKey || !integratedNumber) {
+      return Effect.sync(() => {
+        console.log('────── whatsapp text (no MSG91 config) ──────');
+        console.log(`To:   ${to}`);
+        console.log(`Text: ${text}`);
+        console.log('─────────────────────────────────────────────');
+        return 'logged' as const;
+      });
+    }
+
+    const url = new URL(SESSION_URL);
+    url.searchParams.set('integrated_number', integratedNumber);
+    url.searchParams.set('recipient_number', normalizeWhatsAppNumber(to));
+    url.searchParams.set('content_type', 'text');
+    url.searchParams.set('text', text);
+    return http
+      .request({
+        provider: 'msg91',
+        method: 'POST',
+        url: url.toString(),
+        headers: { authkey: authKey, 'Content-Type': 'application/json' },
+      })
+      .pipe(Effect.flatMap((res) => sendOk(res.status, res.text, 'MSG91 WhatsApp text')));
+  });
+}
+
+export async function sendWhatsAppText(
+  args: { to: string; text: string },
   opts: SendOptions = {},
 ): Promise<void> {
-  const authKey = env.MSG91_AUTH_KEY;
-  const integratedNumber = env.MSG91_WHATSAPP_INTEGRATED_NUMBER;
-
-  if (!authKey || !integratedNumber) {
-    console.log('────── whatsapp text (no MSG91 config) ──────');
-    console.log(`To:   ${to}`);
-    console.log(`Text: ${text}`);
-    console.log('─────────────────────────────────────────────');
-    return;
-  }
-
-  const url = new URL(SESSION_URL);
-  url.searchParams.set('integrated_number', integratedNumber);
-  url.searchParams.set('recipient_number', normalizeWhatsAppNumber(to));
-  url.searchParams.set('content_type', 'text');
-  url.searchParams.set('text', text);
-  const doFetch = opts.fetch ?? fetch;
-  const res = await doFetch(url.toString(), {
-    method: 'POST',
-    headers: { authkey: authKey, 'Content-Type': 'application/json' },
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`MSG91 WhatsApp text failed (${res.status}): ${body}`);
-  }
+  await Effect.runPromise(whatsAppTextEffect(makeHttp({ fetch: opts.fetch }), args));
 }

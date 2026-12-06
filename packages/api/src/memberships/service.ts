@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { type Db, schema } from '@udyamflow/db';
 import { and, eq, isNull, notInArray, or } from 'drizzle-orm';
 import { vendorSplitPercent } from '../cashfree';
+import { log } from '../lib/log';
 import {
   CashfreeApiError,
   type CashfreeSubscription,
@@ -376,7 +377,7 @@ export async function applySubscriptionWebhook(
     try {
       await syncSubscriptionFromCashfree(db, client, row);
     } catch (err) {
-      console.warn('[memberships] post-webhook sync failed', err);
+      log.warn('memberships.post_webhook_sync_failed', { err });
     }
   }
   return { handled: true };

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TALLY_LEDGERS, type ExportRow, toCsv, toTallyXml } from '../src/export/accounting';
 import {
   computeGst,
@@ -372,5 +372,62 @@ describe('Zoho Books', () => {
 
   it('rejects non-Zoho API hosts', () => {
     expect(() => new ZohoBooksClient('at', 'https://evil.example')).toThrow();
+  });
+});
+
+describe('FY turnover from bookings (database)', () => {
+  // Booting PGlite and migrating is slow under load: keep it in a hook,
+  // which has the long hook timeout, not in the test body.
+  let db: import('@udyamflow/db').Db;
+  beforeAll(async () => {
+    const { createTestDb } = await import('./helpers/harness');
+    db = await createTestDb();
+  });
+
+  it('sums what was charged net of refunds, including partially refunded bookings', async () => {
+    const { seedOrg, addService, uid } = await import('./helpers/harness');
+    const { getFyTurnover } = await import('../src/gst/turnover-db');
+    const { schema } = await import('@udyamflow/db');
+    const f = await seedOrg(db);
+    // Catalog price differs from what was charged: the snapshot must win.
+    const serviceId = await addService(db, f.orgId, { priceCents: 99_900, currency: 'INR' });
+    const now = new Date();
+    let hour = 0;
+    const booking = async (values: Partial<typeof schema.booking.$inferInsert>) => {
+      // Inside the current financial year whatever today's date is.
+      const start = new Date(financialYearRange(now).start.getTime() + ++hour * 3_600_000);
+      await db.insert(schema.booking).values({
+        id: uid('bkg'),
+        organizationId: f.orgId,
+        locationId: f.locationId,
+        resourceId: f.resourceId,
+        serviceId,
+        customerName: 'GST Customer',
+        slotStart: start,
+        slotEnd: new Date(start.getTime() + 30 * 60_000),
+        status: 'completed',
+        ...values,
+      });
+    };
+    await booking({ paymentStatus: 'paid', amountCents: 50_000, currency: 'INR' });
+    await booking({
+      paymentStatus: 'partially_refunded',
+      amountCents: 40_000,
+      refundedCents: 15_000,
+      currency: 'INR',
+    });
+    await booking({
+      paymentStatus: 'refunded',
+      amountCents: 30_000,
+      refundedCents: 30_000,
+      currency: 'INR',
+    });
+    await booking({ paymentStatus: 'unpaid', amountCents: 20_000, currency: 'INR' });
+    await booking({ paymentStatus: 'paid', amountCents: 10_000, currency: 'USD' });
+    // Legacy row without a snapshot: falls back to the catalog price.
+    await booking({ paymentStatus: 'paid', amountCents: null, currency: null });
+
+    const totals = await getFyTurnover(db, now, [f.orgId]);
+    expect(totals.get(f.orgId)).toBe(50_000 + 25_000 + 99_900);
   });
 });

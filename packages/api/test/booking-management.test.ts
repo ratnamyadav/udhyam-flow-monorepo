@@ -27,6 +27,7 @@ async function book(f: Awaited<ReturnType<typeof seedOrg>>, daysAhead: number, h
     resourceId: f.resourceId,
     locationId: f.locationId,
     customerName: 'Asha Rao',
+    customerPhone: '+91 98765 43210',
     slotStart: slotOn(f, daysAhead, hhmm).start.toISOString(),
   });
   const [row] = await db.select().from(schema.booking).where(eq(schema.booking.id, res.id));

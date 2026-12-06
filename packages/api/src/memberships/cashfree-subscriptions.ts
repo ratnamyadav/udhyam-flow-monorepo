@@ -10,15 +10,19 @@
 //
 // Amounts on the wire are decimal rupees; callers pass paise and we convert.
 
+import { Effect } from 'effect';
+import { type CashfreeEnv, cashfreeHost, makeCashfree } from '../effect/cashfree';
+import type { ProviderCallError } from '../effect/errors';
+import { appHttp } from '../effect/http';
 import { env as cfEnv } from '../env';
 import { paiseToRupees } from './status';
 
 export const CASHFREE_SUBSCRIPTIONS_API_VERSION = '2026-01-01';
 
-export type CashfreeEnv = 'sandbox' | 'production';
+export type { CashfreeEnv };
 
 export function cashfreeBaseUrl(env: CashfreeEnv): string {
-  return env === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
+  return cashfreeHost(env);
 }
 
 export class CashfreeApiError extends Error {
@@ -89,9 +93,16 @@ export type ManageAction = 'CANCEL' | 'PAUSE' | 'ACTIVATE';
 
 type FetchLike = typeof fetch;
 
+// Typed transport failure → the error this client has always thrown.
+// Timeouts and network failures carry status 0.
+function toApiError(err: ProviderCallError): CashfreeApiError {
+  const e = new CashfreeApiError(err.status ?? 0, err.code ?? null, err.message, err.body ?? '');
+  (e as { cause?: unknown }).cause = err;
+  return e;
+}
+
 export class CashfreeSubscriptionsClient {
-  private readonly base: string;
-  private readonly fetchImpl: FetchLike;
+  private readonly fetchImpl: FetchLike | undefined;
 
   constructor(
     private readonly opts: {
@@ -101,54 +112,39 @@ export class CashfreeSubscriptionsClient {
       fetch?: FetchLike;
     },
   ) {
-    this.base = cashfreeBaseUrl(opts.env);
-    this.fetchImpl = opts.fetch ?? fetch;
+    this.fetchImpl = opts.fetch;
   }
 
   get env(): CashfreeEnv {
     return this.opts.env;
   }
 
-  private async request<T>(
+  // Goes through the shared Cashfree transport (timeouts, retries for GETs
+  // and keyed POSTs, typed errors), pinned to the Subscriptions API version.
+  private request<T>(
     method: 'GET' | 'POST',
     path: string,
     body?: unknown,
     idempotencyKey?: string,
   ): Promise<T> {
-    const headers: Record<string, string> = {
-      'x-client-id': this.opts.clientId,
-      'x-client-secret': this.opts.clientSecret,
-      'x-api-version': CASHFREE_SUBSCRIPTIONS_API_VERSION,
-      Accept: 'application/json',
-    };
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (idempotencyKey) headers['x-idempotency-key'] = idempotencyKey;
-
-    const res = await this.fetchImpl(`${this.base}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const text = await res.text().catch(() => '');
-    if (!res.ok) {
-      // Cashfree errors look like { message, code, type }.
-      let code: string | null = null;
-      let message = text.slice(0, 300) || res.statusText;
-      try {
-        const parsed = JSON.parse(text) as { message?: string; code?: string };
-        code = parsed.code ?? null;
-        if (parsed.message) message = parsed.message;
-      } catch {
-        // non-JSON error body — keep the raw text
-      }
-      throw new CashfreeApiError(
-        res.status,
-        code,
-        `Cashfree ${method} ${path} failed (${res.status}): ${message}`,
-        text,
-      );
-    }
-    return (text ? JSON.parse(text) : {}) as T;
+    const transport = makeCashfree(appHttp({ fetch: this.fetchImpl }));
+    return Effect.runPromise(
+      transport
+        .request<T>({
+          method,
+          path,
+          body,
+          idempotencyKey,
+          apiVersion: CASHFREE_SUBSCRIPTIONS_API_VERSION,
+          acceptJson: true,
+          credentials: {
+            clientId: this.opts.clientId,
+            clientSecret: this.opts.clientSecret,
+            env: this.opts.env,
+          },
+        })
+        .pipe(Effect.mapError(toApiError)),
+    );
   }
 
   createPlan(input: CreatePlanInput): Promise<CashfreePlan> {

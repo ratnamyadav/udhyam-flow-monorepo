@@ -1,3 +1,7 @@
+import { Effect } from 'effect';
+import { errorForStatus, type ProviderCallError } from './effect/errors';
+import { type HttpService, makeHttp } from './effect/http';
+import type { Delivery } from './email';
 import { env } from './env';
 
 // MSG91 SMS sender. Uses MSG91's Flow API — the `flow_id` is the template id
@@ -6,8 +10,12 @@ import { env } from './env';
 //
 // Phone numbers are normalised to E.164 — anything starting with `+` is left
 // alone; pure-digit Indian numbers (10 digits) get a `+91` prefix.
+//
+// MSG91 has no idempotency key, so a send is never retried at the HTTP
+// level (a timeout may still have delivered it); the notification outbox
+// decides whether to try again.
 
-type SendSmsArgs = {
+export type SendSmsArgs = {
   to: string; // E.164 ('+9198…') preferred
   body: string;
   // Variables that fill the DLT-approved template. Keys must match what's
@@ -26,32 +34,56 @@ function normalizePhone(raw: string): string {
   return digits;
 }
 
-export async function sendSMS({ to, body, variables, templateId }: SendSmsArgs): Promise<void> {
-  const authKey = env.MSG91_AUTH_KEY;
-  const flowId = templateId ?? env.MSG91_SMS_TEMPLATE_ID;
-  const sender = env.MSG91_SMS_SENDER;
+export function smsEffect(
+  http: HttpService,
+  { to, body, variables, templateId }: SendSmsArgs,
+): Effect.Effect<Delivery, ProviderCallError> {
+  return Effect.suspend(() => {
+    const authKey = env.MSG91_AUTH_KEY;
+    const flowId = templateId ?? env.MSG91_SMS_TEMPLATE_ID;
+    const sender = env.MSG91_SMS_SENDER;
 
-  if (!authKey || !flowId) {
-    console.log('────── sms (no MSG91 config) ──────');
-    console.log(`To:   ${to}`);
-    console.log(`Body: ${body}`);
-    if (variables) console.log('Vars:', variables);
-    console.log('───────────────────────────────────');
-    return;
-  }
+    if (!authKey || !flowId) {
+      return Effect.sync(() => {
+        console.log('────── sms (no MSG91 config) ──────');
+        console.log(`To:   ${to}`);
+        console.log(`Body: ${body}`);
+        if (variables) console.log('Vars:', variables);
+        console.log('───────────────────────────────────');
+        return 'logged' as const;
+      });
+    }
 
-  const mobiles = normalizePhone(to).replace(/^\+/, '');
-  const res = await fetch('https://control.msg91.com/api/v5/flow/', {
-    method: 'POST',
-    headers: { authkey: authKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      template_id: flowId,
-      sender,
-      recipients: [{ mobiles, ...variables }],
-    }),
+    const mobiles = normalizePhone(to).replace(/^\+/, '');
+    return http
+      .request({
+        provider: 'msg91',
+        method: 'POST',
+        url: 'https://control.msg91.com/api/v5/flow/',
+        headers: { authkey: authKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          template_id: flowId,
+          sender,
+          recipients: [{ mobiles, ...variables }],
+        }),
+      })
+      .pipe(
+        Effect.flatMap((res) =>
+          res.ok
+            ? Effect.succeed('sent' as const)
+            : Effect.fail(
+                errorForStatus({
+                  provider: 'msg91',
+                  status: res.status,
+                  message: `MSG91 SMS failed (${res.status}): ${res.text}`,
+                  body: res.text,
+                }),
+              ),
+        ),
+      );
   });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`MSG91 SMS failed (${res.status}): ${text}`);
-  }
+}
+
+export async function sendSMS(args: SendSmsArgs): Promise<void> {
+  await Effect.runPromise(smsEffect(makeHttp(), args));
 }

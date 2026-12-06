@@ -34,6 +34,7 @@ async function paidBooking(f: Fixture, daysAhead: number, hhmm: string, serviceI
     locationId: f.locationId,
     serviceId: svc,
     customerName: 'Sam Lee',
+    customerEmail: 'sam@example.com',
     slotStart: start.toISOString(),
   });
   return { ...res, serviceId: svc, start, date };
@@ -92,6 +93,7 @@ describe('paid bookings', () => {
       locationId: f.locationId,
       serviceId: free,
       customerName: 'Free Person',
+      customerEmail: 'free@example.com',
       slotStart: start.toISOString(),
     });
     await expect(

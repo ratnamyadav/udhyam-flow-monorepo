@@ -3,6 +3,8 @@ export {
   recordStripeBillingPayment,
   syncStripeBilling,
 } from './billing/service';
+export { log, withLogContext } from './lib/log';
+export { type DeliverySummary, deliverOutbox } from './outbox';
 export {
   capturePayment,
   expireStaleHolds,
@@ -16,4 +18,4 @@ export { finishRefund, recordProviderRefund } from './payments/refunds';
 export type { AppRouter } from './router';
 export { appRouter } from './router';
 export type { Context } from './trpc';
-export { createTRPCContext } from './trpc';
+export { createTRPCContext, requestIdFrom } from './trpc';

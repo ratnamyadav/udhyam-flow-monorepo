@@ -5,6 +5,7 @@ export * from './customer';
 export * from './invoicing';
 export * from './location';
 export * from './membership';
+export * from './notification';
 export * from './oauth';
 export * from './org';
 export * from './payment';

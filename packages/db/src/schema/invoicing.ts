@@ -11,6 +11,7 @@
 // issue twice.
 
 import {
+  index,
   integer,
   jsonb,
   pgTable,
@@ -91,7 +92,13 @@ export const invoice = pgTable(
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },
-  (t) => [uniqueIndex('invoice_booking_uniq').on(t.bookingId)],
+  (t) => [
+    uniqueIndex('invoice_booking_uniq').on(t.bookingId),
+    // Invoice list / CSV export (newest first, per tenant).
+    index('invoice_org_created_idx').on(t.organizationId, t.createdAt),
+    // Provider webhooks (Stripe `invoice.paid`, …) resolve by external id.
+    index('invoice_provider_external_idx').on(t.provider, t.externalId),
+  ],
 );
 
 // Gap-free per-tenant invoice numbering for the built-in provider, reset

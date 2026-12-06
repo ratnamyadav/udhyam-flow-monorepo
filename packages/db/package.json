@@ -12,7 +12,7 @@
     "./constraints": "./src/constraints.ts"
   },
   "scripts": {
-    "db:push": "dotenv -e ../../.env -- drizzle-kit push && pnpm db:constraints",
+    "db:push": "dotenv -e ../../.env -- tsx src/apply-constraints.ts --functions && dotenv -e ../../.env -- drizzle-kit push && pnpm db:constraints",
     "db:generate": "dotenv -e ../../.env -- drizzle-kit generate",
     "db:studio": "dotenv -e ../../.env -- drizzle-kit studio",
     "db:seed": "dotenv -e ../../.env -- tsx src/seed.ts",

@@ -188,5 +188,7 @@ export const membershipPayment = pgTable(
   (t) => [
     uniqueIndex('membership_payment_cf_id_uniq').on(t.cashfreePaymentId),
     index('membership_payment_subscription_idx').on(t.subscriptionId),
+    // Revenue reports and GST turnover sum a tenant's payments by date.
+    index('membership_payment_org_paid_idx').on(t.organizationId, t.paidAt),
   ],
 );

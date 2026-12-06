@@ -123,7 +123,7 @@ Locations, resources and services are **archived, never deleted** (`archived_at`
 | `/api/health` | Health check (returns `{ ok, orgs }`, or `{ ok: false }` with 503) |
 | `/settings/channels` | Booking channels — `?source=` share links (Google Business Profile, Instagram, WhatsApp) + bookings by source (30 days) |
 | `/pay/[bookingId]` | Pay link from reminders — starts Stripe / Cashfree checkout for an unpaid booking |
-| `/api/cron/reminders` | Hourly cron via GitHub Actions (`.github/workflows/reminders.yml`, `Authorization: Bearer $CRON_SECRET`; set the `REMINDERS_APP_URL` + `CRON_SECRET` repo secrets) — WhatsApp/SMS reminders ~24h before confirmed bookings |
+| `/api/cron/reminders` | Hourly cron via GitHub Actions (`.github/workflows/reminders.yml`, `Authorization: Bearer $CRON_SECRET`; set the `REMINDERS_APP_URL` + `CRON_SECRET` repo secrets) — expires lapsed payment holds, sweeps the notification outbox, then sends WhatsApp/SMS reminders ~24h before confirmed bookings. Budget: `maxDuration` 60s, work stops 10s before it; a run that hit its limit returns `saturated: true` and the workflow logs a warning (also when `outbox.failed > 0`) |
 | `/api/notifications/whatsapp/inbound` | MSG91 inbound WhatsApp webhook (`?secret=$MSG91_WEBHOOK_SECRET`) — Confirm / Cancel / Reschedule button replies |
 | `/settings/memberships` | Recurring membership plans (Cashfree Subscriptions) + subscribers, with cancel. Each plan covers an explicit list of services; a member's booking spends one session credit and is stored with payment status `covered` |
 | `/settings/billing` | UdyamFlow's own per-location billing: free for 6 months from workspace creation, then $10/month (Stripe) or ₹299/month for INR locations (Cashfree UPI Autopay / eNACH). Public booking for a location pauses when it's unpaid, after a 3-day grace period for late renewals (`BILLING_GRACE_MS` in `packages/api/src/billing/service.ts`) |
@@ -227,7 +227,7 @@ The web/admin Next apps load this `.env` from the repo root via `@next/env`'s `l
 ```bash
 pnpm db:migrate # new database: applies packages/db/migrations (incl. the overlap constraint)
 # — or, for an existing database created with push —
-pnpm db:push    # syncs the Drizzle schema, then applies db:constraints
+pnpm db:push    # creates the SQL functions indexes use, syncs the Drizzle schema, then applies db:constraints
 pnpm db:seed    # inserts the three demo tenants (Patel Clinic, Kavya Tutor, Baseline Sports)
 ```
 
@@ -293,7 +293,7 @@ Run from the repo root unless noted.
 | `pnpm check-types` | `tsgo --noEmit` across all typed workspaces |
 | `pnpm test` | Vitest — unit tests plus API integration tests against in-process Postgres (PGlite) |
 | `pnpm db:migrate` | Apply `packages/db/migrations` to `DATABASE_URL` |
-| `pnpm db:push` | `drizzle-kit push` + `db:constraints` against `DATABASE_URL` |
+| `pnpm db:push` | SQL functions (`db:constraints --functions`), then `drizzle-kit push` + `db:constraints`, against `DATABASE_URL` |
 | `pnpm db:constraints` | Apply constraints drizzle-kit can't express (booking overlap guard) |
 | `pnpm db:generate` | Generate a migration file after a schema change |
 | `pnpm db:seed` | Seed the three demo tenants |
@@ -373,6 +373,20 @@ The flow on first sign-up:
 
 ---
 
+## Reliability and operations
+
+**Notification outbox.** Booking confirmations and the staff "new booking" push go through `notification_outbox` (`packages/api/src/outbox.ts`). Rows are written with the booking (in the same `atomic()` batch for free bookings, or before the payment CAS for paid ones), so a crash never loses a notice. They're delivered right after the response (Next `after()`) and swept by the hourly cron. Delivery claims rows with a lease (`FOR UPDATE SKIP LOCKED`), retries failed channels only, with backoff of 1 min × 4ⁿ capped at 4 h, and gives up after 6 attempts or on a definitive provider rejection. Email carries a Resend idempotency key. SMS / WhatsApp have none, so a retry after an ambiguous timeout can send twice. Failed rows are logged as `outbox.failed`.
+
+**Timeouts.** Every outbound call has one: 8s for providers (Stripe also retries twice on its own, with `apiVersion` pinned), and 2s for Upstash, which falls back to the in-memory limiter.
+
+**Logs and errors.** `packages/api/src/lib/log.ts` writes one JSON line per event, tagged with the request id (`x-request-id` in, or generated; echoed on the tRPC response). tRPC `INTERNAL_SERVER_ERROR`s are logged and sent to Sentry; `BAD_GATEWAY` (a provider not responding) is sent at warning level.
+
+**Effect.** Provider calls (Cashfree, Resend, MSG91, Expo push), refunds, checkout, notifications, the outbox and the reminder run use Effect for typed errors, timeouts and retries. CRUD, pure logic and the database layer don't. See `packages/api/src/effect/README.md`.
+
+**Indexes.** Migration `0012_platform_reliability` adds the outbox table and indexes for the hot paths: hold expiry, due reminders, sessions and accounts by user, invoices, and WhatsApp replies matched by phone. The phone index uses the SQL function `normalize_phone_for_match`, which mirrors `normalizePhoneForMatch` in the API. `db:push` creates it before syncing the schema.
+
+---
+
 ## Project structure (full)
 
 ```
@@ -403,11 +417,12 @@ The flow on first sign-up:
 │   ├── storage/  src/{config,index}.ts — S3-compatible client, presigned uploads
 │   ├── db/       src/schema/*.ts + client.ts + atomic.ts + constraints.ts + seed.ts, migrations/
 │   ├── auth/     src/{server,client,expo-client,middleware}.ts
-│   ├── api/      src/{trpc,index,notify,rate-limit,crypto}.ts + lib/ (time, slots, validate)
+│   ├── api/      src/{trpc,index,notify,outbox,push,rate-limit,crypto}.ts + lib/ (time, slots, validate, log, timeouts)
+│   │             + effect/ (typed provider errors, Cashfree transport, runtime, tRPC boundary)
 │   │             + payments/ (providers, lifecycle) + router/{auth,admin,tenant,onboarding,
 │   │             location,resource,service,booking,customer,team,payment,report,notifications}.ts
 │   ├── env/      src/{server,client}.ts
-│   ├── notifications/ src/{email,sms,whatsapp}.ts
+│   ├── notifications/ src/{email,sms,whatsapp}.ts + effect/ (Http service, provider errors, Notifier)
 │   ├── ui/       src/{cn,styles.css}.ts + components/{button,input,label,card,logo,tenant-logo}.tsx
 │   └── tsconfig/ {base,nextjs,react-library,expo}.json
 ├── tooling/

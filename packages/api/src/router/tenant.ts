@@ -5,6 +5,7 @@ import { fontIdFrom, readableTextOn } from '@udyamflow/tokens';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { REDACTED_SECRET } from '../crypto';
+import { log } from '../lib/log';
 import { bookingLayout, fontId, hexColor } from '../lib/validate';
 import { publicProcedure, router, tenantAdminProcedure, tenantProcedure } from '../trpc';
 
@@ -130,7 +131,7 @@ export const tenantRouter = router({
         previous?.logoUrl !== patch.logoUrl &&
         isTenantLogoUrl(ctx.organizationId, previous!.logoUrl!)
       ) {
-        await deleteObject(oldKey).catch((err) => console.error('logo cleanup failed', err));
+        await deleteObject(oldKey).catch((err) => log.error('tenant.logo_cleanup_failed', { err }));
       }
       return { ok: true };
     }),

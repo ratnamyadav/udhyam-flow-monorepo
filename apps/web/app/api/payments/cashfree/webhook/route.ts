@@ -2,6 +2,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   bookingIdFromOrderId,
   capturePayment,
+  deliverOutbox,
+  log,
   markPaymentFailed,
   recordProviderRefund,
 } from '@udyamflow/api';
@@ -124,6 +126,8 @@ export async function POST(req: NextRequest) {
         provider: 'cashfree',
         vendorId: attempt?.vendorId ?? booking.paymentVendorId,
       });
+      // Confirmation + staff push from the outbox.
+      after(() => deliverOutbox(db, { bookingIds: [booking.id] }));
       // No-op unless the tenant turned on auto-invoicing.
       if (
         latest?.status === 'confirmed' &&
@@ -131,7 +135,7 @@ export async function POST(req: NextRequest) {
       )
         after(() => autoInvoiceIfEnabled(db, booking.id));
     } else if (!amountMatches) {
-      console.error(`[cashfree] amount mismatch for booking ${booking.id}; not marking paid`);
+      log.error('cashfree.amount_mismatch', { bookingId: booking.id });
     }
   } else if (
     event.type === 'PAYMENT_FAILED_WEBHOOK' ||

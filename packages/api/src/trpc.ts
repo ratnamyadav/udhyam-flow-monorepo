@@ -1,19 +1,76 @@
+import { randomUUID } from 'node:crypto';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { auth } from '@udyamflow/auth';
 import { db, schema } from '@udyamflow/db';
 import { and, asc, eq } from 'drizzle-orm';
 import superjson from 'superjson';
 import { ZodError } from 'zod';
+import { log } from './lib/log';
+
+type Session = Awaited<ReturnType<typeof auth.api.getSession>>;
+type Membership = { organizationId: string; role: string };
 
 export type Context = {
   db: typeof db;
-  session: Awaited<ReturnType<typeof auth.api.getSession>>;
+  session: Session;
   headers: Headers;
+  /** Correlates logs for one HTTP request (`x-request-id` or generated). */
+  requestId?: string;
+  /**
+   * Runs work after the response has been sent — Next's `after()` in the
+   * route handler. Without it (tests, scripts) the work runs inline before
+   * the procedure returns. Use `runAfterResponse` rather than calling it.
+   */
+  defer?: (task: () => Promise<unknown>) => void;
+  /** Per-request memo (membership lookups shared by a batch). */
+  cache?: Map<string, Promise<unknown>>;
 };
 
-export async function createTRPCContext(opts: { headers: Headers }): Promise<Context> {
-  const session = await auth.api.getSession({ headers: opts.headers });
-  return { db, session, headers: opts.headers };
+export function requestIdFrom(headers: Headers): string {
+  const given = headers.get('x-request-id')?.trim();
+  return given && /^[\w.:-]{1,128}$/.test(given) ? given : randomUUID();
+}
+
+// BetterAuth reads the session from a cookie or a bearer token (mobile).
+// Anonymous traffic (the public booking page, webhooks' tRPC siblings)
+// carries neither, so skip the lookup entirely.
+function mayHaveSession(headers: Headers): boolean {
+  return !!headers.get('cookie') || !!headers.get('authorization');
+}
+
+export async function createTRPCContext(opts: {
+  headers: Headers;
+  requestId?: string;
+  defer?: Context['defer'];
+}): Promise<Context> {
+  const session = mayHaveSession(opts.headers)
+    ? await auth.api.getSession({ headers: opts.headers })
+    : null;
+  return {
+    db,
+    session,
+    headers: opts.headers,
+    requestId: opts.requestId ?? requestIdFrom(opts.headers),
+    defer: opts.defer,
+    cache: new Map(),
+  };
+}
+
+/**
+ * Work that should not hold up the response (deliver the notification
+ * outbox, …). Errors are logged, never thrown to the caller.
+ */
+export async function runAfterResponse(
+  ctx: Pick<Context, 'defer'>,
+  label: string,
+  task: () => Promise<unknown>,
+): Promise<void> {
+  const safe = () =>
+    task().catch((err) => {
+      log.error('after_response.failed', { label, err });
+    });
+  if (ctx.defer) ctx.defer(safe);
+  else await safe();
 }
 
 // "customerEmail" → "Customer email".
@@ -72,16 +129,36 @@ export type TenantRole = 'owner' | 'admin' | 'member';
 // membership rather than failing closed.
 export const tenantProcedure = protectedProcedure.use(async ({ ctx, next }) => {
   const activeOrgId = ctx.session.session.activeOrganizationId ?? null;
-  const memberships = await ctx.db
-    .select({ organizationId: schema.member.organizationId, role: schema.member.role })
-    .from(schema.member)
-    .where(
-      activeOrgId
-        ? and(eq(schema.member.userId, ctx.user.id), eq(schema.member.organizationId, activeOrgId))
-        : eq(schema.member.userId, ctx.user.id),
-    )
-    .orderBy(asc(schema.member.createdAt))
-    .limit(1);
+  const lookup = async () =>
+    ctx.db
+      .select({ organizationId: schema.member.organizationId, role: schema.member.role })
+      .from(schema.member)
+      .where(
+        activeOrgId
+          ? and(
+              eq(schema.member.userId, ctx.user.id),
+              eq(schema.member.organizationId, activeOrgId),
+            )
+          : eq(schema.member.userId, ctx.user.id),
+      )
+      .orderBy(asc(schema.member.createdAt))
+      .limit(1);
+  // A batched request runs several tenant procedures; look the membership
+  // up once. Only hits are kept, so a procedure that creates the
+  // membership (onboarding) isn't shadowed by an earlier miss.
+  const key = `membership:${ctx.user.id}:${activeOrgId ?? ''}`;
+  let pending = ctx.cache?.get(key) as Promise<Membership[]> | undefined;
+  if (!pending) {
+    pending = lookup();
+    ctx.cache?.set(key, pending);
+    pending.then(
+      (rows) => {
+        if (!rows.length) ctx.cache?.delete(key);
+      },
+      () => ctx.cache?.delete(key),
+    );
+  }
+  const memberships = await pending;
   const membership = memberships[0];
   if (!membership) {
     throw new TRPCError({
