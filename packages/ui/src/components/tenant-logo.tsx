@@ -25,7 +25,7 @@ export function TenantLogo({
       {showName && name && (
         <span
           className="text-[15px] font-semibold tracking-tight text-ink"
-          style={{ fontFamily: 'var(--font-display)' }}
+          style={{ fontFamily: 'var(--tenant-font-display)' }}
         >
           {name}
         </span>

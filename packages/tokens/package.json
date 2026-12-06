@@ -14,11 +14,15 @@
     "./density": "./src/density.ts",
     "./css-vars": "./src/css-vars.ts",
     "./color": "./src/color.ts",
-    "./fonts": "./src/fonts.ts"
+    "./fonts": "./src/fonts.ts",
+    "./design": "./src/design.ts",
+    "./format": "./src/format.ts"
   },
   "scripts": {
     "lint": "biome check src",
-    "check-types": "tsgo --noEmit"
+    "check-types": "tsgo --noEmit",
+    "build:css": "node scripts/build-css.ts",
+    "check:css": "node scripts/build-css.ts --check"
   },
   "devDependencies": {
     "@typescript/native-preview": "catalog:",

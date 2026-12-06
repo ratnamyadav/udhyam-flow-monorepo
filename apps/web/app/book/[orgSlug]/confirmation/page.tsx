@@ -49,7 +49,7 @@ export default async function BookingConfirmationPage({
   });
   const brand: Brand = {
     theme,
-    style: { ...tenantThemeStyle(theme), fontFamily: 'var(--font-ui)' },
+    style: { ...tenantThemeStyle(theme), fontFamily: 'var(--tenant-font-ui)' },
     density: settings?.density === 'compact' ? 'compact' : 'comfortable',
   };
   const backHref = `/book/${orgSlug}`;
@@ -224,7 +224,7 @@ export default async function BookingConfirmationPage({
           <>
             <h1
               className="text-[24px] md:text-[28px] font-medium tracking-tight text-ink m-0 break-words"
-              style={{ fontFamily: 'var(--font-display)' }}
+              style={{ fontFamily: 'var(--tenant-font-display)' }}
             >
               We're confirming your payment…
             </h1>
@@ -238,7 +238,7 @@ export default async function BookingConfirmationPage({
           <>
             <h1
               className="text-[24px] md:text-[28px] font-medium tracking-tight text-ink m-0 break-words"
-              style={{ fontFamily: 'var(--font-display)' }}
+              style={{ fontFamily: 'var(--tenant-font-display)' }}
             >
               Your payment is still processing
             </h1>
@@ -294,7 +294,7 @@ function Shell({
         </div>
         <div
           className="min-w-0 break-words text-[15px] font-semibold text-ink"
-          style={{ fontFamily: 'var(--font-display)' }}
+          style={{ fontFamily: 'var(--tenant-font-display)' }}
         >
           {theme.name}
         </div>
@@ -325,7 +325,7 @@ function FallbackCard({
     <div className="w-full max-w-[460px] mx-auto">
       <h1
         className="text-[24px] md:text-[28px] m-0 font-medium tracking-tight text-ink break-words"
-        style={{ fontFamily: 'var(--font-display)' }}
+        style={{ fontFamily: 'var(--tenant-font-display)' }}
       >
         {title}
       </h1>

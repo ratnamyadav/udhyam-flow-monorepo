@@ -2,16 +2,11 @@
 @import "tailwindcss/preflight.css" layer(base);
 @import "tailwindcss/utilities.css";
 @import "nativewind/theme";
+/* Colours and type scale from packages/tokens/src/design.ts (generated). */
+@import "./tokens.css";
 
-/* UdyamFlow palette — use as bg-bg, text-ink, border-border, text-danger, … */
 @theme {
-  --color-bg: #fbfaf8;
-  --color-surface: #ffffff;
-  --color-surface-mute: #f5f4f0;
-  --color-border: #e9e7e0;
-  --color-ink: #1a1815;
-  --color-ink-mute: #5b574e;
-  --color-ink-soft: #8a857a;
-  --color-accent: #0f766e;
-  --color-danger: #b42318;
+  /* Owner-app accent (paid pill, "Now" badge). Tenant accents are applied
+     inline on the public booking screens. */
+  --color-accent: #1D7548;
 }

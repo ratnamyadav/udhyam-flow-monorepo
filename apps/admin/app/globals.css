@@ -1,4 +1,18 @@
 @import "@udyamflow/ui/styles.css";
 
 @source "../app/**/*.{ts,tsx}";
+@source "../lib/**/*.{ts,tsx}";
 @source "../../../packages/ui/src/**/*.{ts,tsx}";
+
+@theme {
+  --font-sans:
+    var(--font-mukta), ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: var(--font-anek), var(--font-mukta), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-anek), ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+  }
+}

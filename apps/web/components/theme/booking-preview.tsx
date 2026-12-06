@@ -102,9 +102,9 @@ export function BookingPreview({
     '--accent-ink': accentInk,
     '--accent-fg': readableTextOn(accent),
     '--radius': `${draft.radius}px`,
-    '--font-display': fontStack(draft.fontDisplay),
-    '--font-ui': fontStack(draft.fontUi),
-    fontFamily: 'var(--font-ui)',
+    '--tenant-font-display': fontStack(draft.fontDisplay),
+    '--tenant-font-ui': fontStack(draft.fontUi),
+    fontFamily: 'var(--tenant-font-ui)',
   } as React.CSSProperties;
 
   const people =
@@ -126,7 +126,7 @@ export function BookingPreview({
       <div className="min-w-0">
         <div
           className="text-[14px] font-semibold text-ink truncate"
-          style={{ fontFamily: 'var(--font-display)' }}
+          style={{ fontFamily: 'var(--tenant-font-display)' }}
         >
           {orgName}
         </div>
@@ -141,7 +141,7 @@ export function BookingPreview({
     <div
       className="font-medium tracking-tight text-ink break-words"
       style={{
-        fontFamily: 'var(--font-display)',
+        fontFamily: 'var(--tenant-font-display)',
         fontSize: mobile ? 22 : 26,
         lineHeight: 1.15,
       }}

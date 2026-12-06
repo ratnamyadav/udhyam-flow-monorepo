@@ -436,7 +436,7 @@ export function BookingInterface({
   // (including BookingSuccess) reads var(--accent-fg), var(--pad), etc.
   const rootProps = {
     'data-density': density,
-    style: { ...tenantThemeStyle(theme), fontFamily: 'var(--font-ui)' } as React.CSSProperties,
+    style: { ...tenantThemeStyle(theme), fontFamily: 'var(--tenant-font-ui)' } as React.CSSProperties,
   };
   const dateHeading = `${date === today ? 'Today' : dayLabel(date, { weekday: 'long', month: 'short', day: 'numeric' })} · ${timezone}`;
 
@@ -480,7 +480,7 @@ export function BookingInterface({
       <div className="min-w-0 break-words">
         <div
           className="text-[15px] font-semibold text-ink"
-          style={{ fontFamily: 'var(--font-display)' }}
+          style={{ fontFamily: 'var(--tenant-font-display)' }}
         >
           {theme.name}
         </div>
@@ -665,7 +665,7 @@ export function BookingInterface({
   const HeroTitle = (
     <h1
       className="text-[24px] md:text-[28px] m-0 font-medium tracking-tight text-ink break-words"
-      style={{ fontFamily: 'var(--font-display)', lineHeight: 1.15 }}
+      style={{ fontFamily: 'var(--tenant-font-display)', lineHeight: 1.15 }}
     >
       {customHeadline ?? defaultHeadline(profession, resource?.name)}
     </h1>

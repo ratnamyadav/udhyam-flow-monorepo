@@ -1,73 +1,172 @@
-/* UdyamFlow shared Tailwind v4 theme. Apps import this once from globals.css. */
+/* UdyamFlow shared Tailwind v4 theme. Apps import this once from globals.css.
+   Colour, type scale, radius and motion values come from tokens.css, which is
+   generated from packages/tokens/src/design.ts — edit them there. */
 
 @import "tailwindcss";
+@import "./tokens.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  /* Warm-slate palette (light) — verbatim from the design canvas. */
-  --color-bg: #fbfaf8;
-  --color-surface: #ffffff;
-  --color-surface-mute: #f5f4f0;
-  --color-border: #e9e7e0;
-  --color-border-strong: #d6d3ca;
-  --color-ink: #1a1815;
-  --color-ink-mute: #5b574e;
-  --color-ink-soft: #736e62; /* ≥4.5:1 on bg, surface and surface-mute */
-  --color-danger: #c14848;
-  --color-success: #3d7c4d;
-  --color-highlight: #a85a36; /* ≥4.5:1 for small text on bg, surface and surface-mute */
+  /* Tenant accent as utilities (bg-accent, text-accent-fg …). Values come from
+     the per-tenant CSS variables below / TenantThemeProvider. */
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-fg: var(--accent-fg);
 
-  /* Tenant accent (overridden per-org via inline CSS vars) */
-  --color-accent: #1a1815;
-  --color-accent-soft: #f5f4f0;
-  --color-accent-ink: #1a1815;
+  /* Apps route these through next/font variables in their globals.css. */
+  --font-sans: "Mukta", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Anek Latin", "Mukta", ui-sans-serif, system-ui, sans-serif;
 
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-display: "Inter", "Fraunces", Georgia, serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --shadow-pop: 0 12px 32px -12px rgb(27 31 75 / 0.28), 0 2px 6px -2px rgb(27 31 75 / 0.12);
+
+  --animate-pop-in: pop-in var(--duration-base) var(--ease-settle) both;
+  --animate-sheet-in: sheet-in var(--duration-slow) var(--ease-settle) both;
+  --animate-fade-in: fade-in var(--duration-base) ease-out both;
+  --animate-toast-in: toast-in var(--duration-slow) var(--ease-settle) both;
+  --animate-settle: settle 560ms var(--ease-settle) both;
+
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.98);
+    }
+  }
+  @keyframes sheet-in {
+    from {
+      transform: translateX(100%);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+  }
+  /* The one orchestrated moment: a chosen slot settling into the
+     confirmation ticket. */
+  @keyframes settle {
+    0% {
+      opacity: 0;
+      transform: translateY(-18px) scale(1.04);
+      clip-path: inset(0 0 60% 0 round 14px);
+    }
+    60% {
+      opacity: 1;
+      clip-path: inset(0 0 0 0 round 14px);
+    }
+    100% {
+      transform: none;
+      clip-path: inset(0 0 0 0 round 14px);
+    }
+  }
 }
 
-/* Dark-mode flip */
-.dark {
-  --color-bg: #141311;
-  --color-surface: #1c1b18;
-  --color-surface-mute: #252320;
-  --color-border: #2c2a26;
-  --color-border-strong: #3a3833;
-  --color-ink: #f4f2ec;
-  --color-ink-mute: #a8a39a;
-  --color-ink-soft: #8a867d; /* ≥4.5:1 on dark bg */
-  --color-danger: #e07b7b;
-  --color-success: #7fb78f;
-  --color-highlight: #c8704a; /* 5.2:1 on dark bg */
-}
-
-/* Density-aware spacing for the authed shell */
+/* Density-aware spacing (tenant setting). */
 [data-density="compact"] {
-  --row-h: 32px;
+  --row-h: 36px;
   --pad: 10px;
   --gap: 8px;
 }
 [data-density="comfortable"] {
-  --row-h: 40px;
+  --row-h: 44px;
   --pad: 14px;
   --gap: 12px;
 }
 
-/* Default tenant CSS vars — overridden per-tenant by <TenantThemeProvider> */
+/* Default tenant CSS vars — overridden per-tenant by <TenantThemeProvider>
+   and the booking pages. */
 :root {
-  --accent: #1a1815;
-  --accent-soft: #f5f4f0;
-  --accent-ink: #1a1815;
+  --accent: var(--color-ink);
+  --accent-soft: var(--color-surface-mute);
+  --accent-ink: var(--color-ink);
+  --accent-fg: var(--color-surface);
   --radius: 8px;
-  --font-display: "Inter", system-ui, sans-serif;
-  --font-ui: "Inter", system-ui, sans-serif;
+  --tenant-font-display: var(--font-display);
+  --tenant-font-ui: var(--font-sans);
+  color-scheme: light;
+}
+.dark {
+  color-scheme: dark;
 }
 
-html,
-body {
-  background: var(--color-bg);
-  color: var(--color-ink);
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-  font-feature-settings: "ss01", "cv11";
+@layer base {
+  html,
+  body {
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  /* Times, prices and counts line up in columns. */
+  .tabular,
+  time,
+  [data-numeric] {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* One visible focus ring for everything keyboard-reachable. */
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--color-brand-soft);
+    color: var(--color-ink);
+  }
+}
+
+@utility font-display {
+  font-family: var(--font-display);
+}
+
+/* Width axis of Anek Latin: condensed for dense grids, wide for headlines. */
+@utility stretch-condensed {
+  font-stretch: 80%;
+}
+@utility stretch-wide {
+  font-stretch: 125%;
+}
+
+@utility skip-link {
+  position: absolute;
+  left: 12px;
+  top: -64px;
+  z-index: 100;
+  padding: 10px 14px;
+  border-radius: var(--radius-control);
+  background: var(--color-ink);
+  color: var(--color-surface);
+  font-weight: 600;
+  &:focus {
+    top: 12px;
+  }
+}
+
+/* Unlayered, so it outranks the utility layer without !important. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms;
+    animation-iteration-count: 1;
+    transition-duration: 1ms;
+    scroll-behavior: auto;
+  }
 }

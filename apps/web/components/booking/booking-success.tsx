@@ -34,7 +34,7 @@ export function BookingSuccess({
       </div>
       <h1
         className="text-[24px] md:text-[28px] m-0 font-medium tracking-tight text-ink break-words"
-        style={{ fontFamily: 'var(--font-display)', lineHeight: 1.15 }}
+        style={{ fontFamily: 'var(--tenant-font-display)', lineHeight: 1.15 }}
       >
         You're booked, {customerName.split(' ')[0]}.
       </h1>

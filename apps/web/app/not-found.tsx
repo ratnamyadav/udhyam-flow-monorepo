@@ -1,44 +1,36 @@
+import { Logo } from '@udyamflow/ui';
 import Link from 'next/link';
 
-// Root not-found. Renders for any unmatched URL across the app, including
-// /book/<bad-slug> if a tenant's never set up.
-
+// Root not-found. Renders for any unmatched URL, including /book/<bad-slug>.
 export default function NotFound() {
   return (
-    <div className="min-h-screen bg-bg grid place-items-center px-6">
-      <div className="max-w-[520px] text-center">
-        <div
-          className="text-[120px] font-medium tracking-tight text-ink leading-none"
-          style={{ letterSpacing: '-4px' }}
-        >
-          404
-        </div>
-        <div className="text-[11px] text-ink-soft uppercase tracking-wider mb-3 font-mono mt-4">
-          Nothing here
-        </div>
-        <h1 className="text-[28px] font-medium tracking-tight text-ink m-0">
-          We couldn't find that page.
+    <main id="main" className="grid min-h-dvh place-items-center bg-bg px-4">
+      <div className="w-full max-w-[460px]">
+        <Link href="/" aria-label="UdyamFlow home">
+          <Logo />
+        </Link>
+        <h1 className="mt-8 font-display text-3xl font-semibold leading-tight text-ink">
+          There's no page at this address
         </h1>
-        <p className="text-[14px] text-ink-mute mt-3 leading-relaxed">
-          The link may be stale, or the workspace you're looking for has been deleted. If you
-          followed a tenant booking link, ask the business for a fresh one.
+        <p className="mt-3 text-base text-ink-mute">
+          The link may be out of date. If it was a business's booking link, ask them for the current
+          one.
         </p>
-        <div className="mt-7 flex justify-center gap-3">
+        <div className="mt-6 flex flex-wrap gap-2">
           <Link
             href="/"
-            className="px-5 py-2.5 text-bg text-[13px] font-medium rounded-md"
-            style={{ background: 'var(--color-ink, #1a1815)' }}
+            className="inline-flex h-11 items-center rounded-[var(--radius-control)] bg-ink px-4 text-sm font-medium text-surface hover:bg-ink/90 sm:h-10"
           >
-            Back to home
+            Go to UdyamFlow
           </Link>
           <Link
-            href="/pricing"
-            className="px-5 py-2.5 text-[13px] font-medium rounded-md border border-border text-ink hover:bg-surface-mute"
+            href="/sign-in"
+            className="inline-flex h-11 items-center rounded-[var(--radius-control)] border border-border-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-surface-mute sm:h-10"
           >
-            See pricing
+            Sign in
           </Link>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

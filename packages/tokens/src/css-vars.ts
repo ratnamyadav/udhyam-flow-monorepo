@@ -20,8 +20,8 @@ export function tenantThemeToCssVars(theme: TenantTheme): CssVars {
     // light accent (yellow, lime) still gets readable buttons.
     '--accent-fg': readableTextOn(theme.accent),
     '--radius': `${theme.radius}px`,
-    '--font-display': fontStack(theme.fontDisplay),
-    '--font-ui': fontStack(theme.fontUI),
+    '--tenant-font-display': fontStack(theme.fontDisplay),
+    '--tenant-font-ui': fontStack(theme.fontUI),
   };
 }
 

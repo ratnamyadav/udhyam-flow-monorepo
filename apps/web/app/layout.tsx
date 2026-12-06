@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
 import {
+  Anek_Latin,
   DM_Sans,
   Fraunces,
   Inter,
-  JetBrains_Mono,
   Lora,
+  Mukta,
   Nunito,
   Playfair_Display,
   Space_Grotesk,
@@ -15,23 +16,30 @@ import './globals.css';
 // Every font a tenant can pick (FONT_OPTIONS in @udyamflow/tokens) is loaded
 // here under the exact CSS variable `fontStack()` points at — always reference
 // fonts through these variables, never literal family names.
-// Inter / Fraunces / JetBrains Mono are the product's own fonts and preload;
-// the tenant-only ones don't, so browsers fetch them only when a page uses them.
+// Anek Latin (display, times, prices; variable weight + width) and Mukta
+// (body/UI) are the product's own fonts and preload; the tenant-only ones
+// don't, so browsers fetch them only when a page uses them.
+const anek = Anek_Latin({
+  subsets: ['latin'],
+  variable: '--font-anek',
+  axes: ['wdth'],
+});
+const mukta = Mukta({
+  subsets: ['latin', 'devanagari'],
+  variable: '--font-mukta',
+  weight: ['400', '500', '600', '700'],
+});
 const inter = Inter({
   subsets: ['latin'],
   variable: '--font-inter',
-  weight: ['400', '500', '600', '700'],
+  display: 'swap',
+  preload: false,
 });
 const fraunces = Fraunces({
   subsets: ['latin'],
   variable: '--font-fraunces',
-  style: ['italic', 'normal'],
-  weight: ['400', '500'],
-});
-const jetbrains = JetBrains_Mono({
-  subsets: ['latin'],
-  variable: '--font-mono-real',
-  weight: ['400', '500'],
+  display: 'swap',
+  preload: false,
 });
 const dmSans = DM_Sans({
   subsets: ['latin'],
@@ -64,7 +72,7 @@ const lora = Lora({
   preload: false,
 });
 
-const fontVariables = [inter, fraunces, jetbrains, dmSans, nunito, spaceGrotesk, playfair, lora]
+const fontVariables = [anek, mukta, inter, fraunces, dmSans, nunito, spaceGrotesk, playfair, lora]
   .map((f) => f.variable)
   .join(' ');
 

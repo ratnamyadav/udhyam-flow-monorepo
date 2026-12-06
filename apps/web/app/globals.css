@@ -2,23 +2,23 @@
 
 @source "../app/**/*.{ts,tsx}";
 @source "../components/**/*.{ts,tsx}";
+@source "../lib/**/*.{ts,tsx}";
 @source "../../../packages/ui/src/**/*.{ts,tsx}";
 
-/* Tailwind v4 — `@theme` colors map directly to utility classes:
-   bg-bg, text-ink, border-border, etc. */
-
 /* Route the shared theme's font stacks through the next/font variables set in
-   app/layout.tsx, so they always follow what's actually loaded (including
-   next/font's size-adjusted fallback faces) instead of literal family names. */
+   app/layout.tsx, so they follow what's actually loaded (including next/font's
+   size-adjusted fallbacks) instead of literal family names. */
 @theme {
   --font-sans:
-    var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: var(--font-mono-real), ui-monospace, SFMono-Regular, Menlo, monospace;
+    var(--font-mukta), ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: var(--font-anek), var(--font-mukta), ui-sans-serif, system-ui, sans-serif;
+  /* No monospace in the identity: data labels use the display face with
+     tabular figures (see .font-mono below). */
+  --font-mono: var(--font-anek), ui-sans-serif, system-ui, sans-serif;
 }
 
-/* Tenant defaults (TenantThemeProvider / booking pages override these). */
-:root {
-  --accent-fg: #ffffff;
-  --font-display: var(--font-inter), system-ui, sans-serif;
-  --font-ui: var(--font-inter), system-ui, sans-serif;
+@layer base {
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+  }
 }

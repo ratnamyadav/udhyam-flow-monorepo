@@ -43,6 +43,9 @@ jobs:
       - name: Lint
         run: pnpm exec biome check .
 
+      - name: Design tokens are up to date
+        run: pnpm --filter @udyamflow/tokens check:css
+
       - name: Typecheck
         run: pnpm check-types
 

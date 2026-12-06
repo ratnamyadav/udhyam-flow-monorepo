@@ -1,35 +1,61 @@
 import { cva, type VariantProps } from 'class-variance-authority';
-import { type ButtonHTMLAttributes, forwardRef } from 'react';
+import type { ButtonHTMLAttributes, Ref } from 'react';
 import { cn } from '../cn';
+import { Spinner } from './spinner';
 
 // Exported so links can look like buttons without nesting <button> in <a>.
 export const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-50',
+  'inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-[var(--radius-control)] font-medium transition-[background-color,color,border-color,opacity] duration-[var(--duration-fast)] disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        primary: 'bg-ink text-bg hover:bg-ink/90',
-        accent: 'bg-[var(--accent)] text-[var(--accent-fg,#fff)] hover:opacity-90',
-        outline: 'border border-border-strong text-ink hover:bg-surface-mute',
-        ghost: 'text-ink-mute hover:bg-surface-mute',
-        link: 'underline-offset-4 hover:underline text-ink',
+        primary: 'bg-ink text-surface hover:bg-ink/88',
+        brand: 'bg-brand text-on-brand hover:brightness-95',
+        accent: 'bg-accent text-accent-fg hover:opacity-90',
+        outline: 'border border-border-strong bg-surface text-ink hover:bg-surface-mute',
+        ghost: 'text-ink-mute hover:bg-surface-mute hover:text-ink',
+        danger: 'bg-danger text-surface hover:bg-danger/90',
+        'danger-ghost': 'text-danger hover:bg-danger-soft',
+        link: 'h-auto px-0 text-ink underline decoration-border-strong underline-offset-4 hover:decoration-ink',
       },
       size: {
-        sm: 'h-8 px-3 rounded-md',
-        md: 'h-10 px-4 rounded-md',
-        lg: 'h-12 px-5 rounded-lg text-base',
+        sm: 'h-9 px-3 text-sm',
+        md: 'h-11 px-4 text-sm sm:h-10',
+        lg: 'h-12 px-5 text-base',
+        icon: 'size-10 p-0',
+        'icon-sm': 'size-9 p-0',
       },
     },
+    compoundVariants: [{ variant: 'link', className: 'h-auto px-0' }],
     defaultVariants: { variant: 'primary', size: 'md' },
   },
 );
 
 export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> &
-  VariantProps<typeof buttonVariants>;
+  VariantProps<typeof buttonVariants> & {
+    ref?: Ref<HTMLButtonElement>;
+    /** Shows a spinner, keeps the label, and blocks repeat clicks. */
+    pending?: boolean;
+  };
 
-export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, ...props }, ref) => (
-    <button ref={ref} className={cn(buttonVariants({ variant, size, className }))} {...props} />
-  ),
-);
-Button.displayName = 'Button';
+export function Button({
+  className,
+  variant,
+  size,
+  pending,
+  disabled,
+  children,
+  ...props
+}: ButtonProps) {
+  return (
+    <button
+      className={cn(buttonVariants({ variant, size }), className)}
+      disabled={disabled || pending}
+      aria-busy={pending || undefined}
+      {...props}
+    >
+      {pending ? <Spinner /> : null}
+      {children}
+    </button>
+  );
+}

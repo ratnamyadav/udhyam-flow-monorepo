@@ -4,7 +4,8 @@ import type { TenantTheme } from '@udyamflow/tokens';
 import { tenantThemeToCssVars } from '@udyamflow/tokens';
 import { useEffect } from 'react';
 
-// Sets tenant CSS vars on <html> so every component reads var(--accent), etc.
+// Sets tenant CSS vars on <html> so components read var(--accent),
+// var(--tenant-font-display), etc. Product chrome keeps its own fonts.
 // Used inside the authed layout and on the public booking page.
 export function TenantThemeProvider({
   theme,

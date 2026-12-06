@@ -1,38 +1,28 @@
-// Warm-slate neutral palette (Linear/Notion-ish), verbatim from the design canvas.
+// Neutral app palette, derived from the design tokens (src/design.ts).
+import { designColors as colors } from './design';
 
-export const palette = {
-  light: {
-    bg: '#fbfaf8',
-    surface: '#ffffff',
-    surfaceMute: '#f5f4f0',
-    border: '#e9e7e0',
-    borderStrong: '#d6d3ca',
-    ink: '#1a1815',
-    inkMute: '#5b574e',
-    inkSoft: '#736e62',
-    danger: '#c14848',
-    success: '#3d7c4d',
-  },
-  dark: {
-    bg: '#141311',
-    surface: '#1c1b18',
-    surfaceMute: '#252320',
-    border: '#2c2a26',
-    borderStrong: '#3a3833',
-    ink: '#f4f2ec',
-    inkMute: '#a8a39a',
-    inkSoft: '#7a766d',
-    danger: '#e07b7b',
-    success: '#7fb78f',
-  },
-} as const;
+const pick = (m: (typeof colors)['light'] | (typeof colors)['dark']) => ({
+  bg: m.bg,
+  surface: m.surface,
+  surfaceMute: m.surfaceMute,
+  border: m.border,
+  borderStrong: m.borderStrong,
+  ink: m.ink,
+  inkMute: m.inkMute,
+  inkSoft: m.inkSoft,
+  danger: m.danger,
+  success: m.success,
+  highlight: m.highlight,
+});
+
+export const palette = { light: pick(colors.light), dark: pick(colors.dark) } as const;
 
 export type PaletteMode = keyof typeof palette;
 export type PaletteTokens = (typeof palette)[PaletteMode];
 
-// UdyamFlow marketing brand (one warm accent, ink for everything else)
+// UdyamFlow's own brand: indigo ink, marigold mark.
 export const UDYAM_BRAND = {
-  accent: '#1a1815',
-  accentBg: '#fbfaf8',
-  highlight: '#c8704a',
+  accent: colors.light.ink,
+  accentBg: colors.light.surface,
+  highlight: colors.light.brand,
 } as const;
