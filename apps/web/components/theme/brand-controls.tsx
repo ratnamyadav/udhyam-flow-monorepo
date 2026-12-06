@@ -3,14 +3,18 @@
 import {
   ACCENT_PRESETS,
   type AccentPreset,
+  contrastRatio,
   deriveAccentPalette,
+  designColors,
   FONT_OPTIONS,
   type FontId,
   fontStack,
   isHexColor,
   paletteWarnings,
+  readableTextOn,
 } from '@udyamflow/tokens';
-import { Input } from '@udyamflow/ui';
+import { cn, Input } from '@udyamflow/ui';
+import { Check, TriangleAlert } from 'lucide-react';
 
 // Brand-editing controls shared by Settings → Branding and the onboarding
 // brand step: accent presets, hex color fields, palette warnings and the
@@ -39,6 +43,21 @@ export function isPresetSelected(p: AccentPreset, accent: string) {
   return p.accent.toLowerCase() === accent.toLowerCase();
 }
 
+/**
+ * Why an accent can't be used at all, or null. Only truly unreadable choices
+ * are blocked: button text (white or ink, whichever reads better) below 3:1
+ * on the accent. Weaker contrast is a warning, not a block.
+ */
+export function accentBlockReason(accent: string): string | null {
+  if (!isHexColor(accent)) return 'Use a 6-digit hex colour like #0f766e.';
+  if (contrastRatio(accent, readableTextOn(accent)) < 3) {
+    return "Text on buttons in this colour can't be read. Pick a darker or a brighter colour.";
+  }
+  return null;
+}
+
+const ring = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus';
+
 export function PresetSwatches({
   accent,
   onPick,
@@ -54,7 +73,10 @@ export function PresetSwatches({
   return (
     <fieldset
       aria-label="Accent presets"
-      className={compact ? 'min-w-0 flex flex-wrap gap-2' : 'min-w-0 grid grid-cols-3 gap-2'}
+      className={cn(
+        'min-w-0',
+        compact ? 'flex flex-wrap gap-2' : 'grid grid-cols-2 gap-2 sm:grid-cols-3',
+      )}
     >
       {presets.map((p) => {
         const on = isPresetSelected(p, accent);
@@ -63,35 +85,37 @@ export function PresetSwatches({
             key={p.id}
             type="button"
             aria-pressed={on}
-            aria-label={`${p.label} (${p.accent})`}
+            aria-label={p.label}
             title={p.label}
             onClick={() => onPick(p)}
-            className="w-9 h-9 rounded-lg transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:hover:scale-100"
-            style={{
-              background: p.accent,
-              boxShadow: on ? '0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-ink)' : undefined,
-            }}
-          />
+            className={cn(
+              'relative grid size-11 place-items-center rounded-[var(--radius-control)] ring-offset-2 ring-offset-surface',
+              on && 'ring-2 ring-ink',
+              ring,
+            )}
+            style={{ background: p.accent, color: readableTextOn(p.accent) }}
+          >
+            {on ? <Check aria-hidden className="size-4" /> : null}
+          </button>
         ) : (
           <button
             type="button"
             key={p.id}
             aria-pressed={on}
-            aria-label={`${p.label} (${p.accent})`}
             onClick={() => onPick(p)}
-            className="flex items-center gap-2 px-3 py-2 rounded-md border bg-surface text-left transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
-            style={{
-              borderColor: on ? 'var(--color-ink)' : 'var(--color-border)',
-              boxShadow: on ? '0 0 0 1px var(--color-ink)' : undefined,
-            }}
-          >
-            <span className="w-4 h-4 rounded shrink-0" style={{ background: p.accent }} />
-            <span className="text-xs text-ink flex-1">{p.label}</span>
-            {on && (
-              <span aria-hidden className="text-[11px] text-ink">
-                ✓
-              </span>
+            className={cn(
+              'flex min-h-11 items-center gap-2 rounded-[var(--radius-control)] border bg-surface px-3 py-2 text-left transition-colors hover:bg-surface-mute',
+              on ? 'border-ink ring-1 ring-ink' : 'border-border-strong',
+              ring,
             )}
+          >
+            <span
+              aria-hidden
+              className="size-4 shrink-0 rounded-sm"
+              style={{ background: p.accent }}
+            />
+            <span className="flex-1 text-sm text-ink">{p.label}</span>
+            {on ? <Check aria-hidden className="size-4 text-ink" /> : null}
           </button>
         );
       })}
@@ -104,41 +128,45 @@ export function ColorField({
   label,
   value,
   onChange,
+  error,
 }: {
   id: string;
   label: string;
   value: string;
   onChange: (hex: string) => void;
+  /** Extra message shown under the field (e.g. an unreadable accent). */
+  error?: string | null;
 }) {
   const valid = isHexColor(value);
+  const message = valid ? error : 'Use a 6-digit hex colour like #0f766e.';
   return (
-    <div className="space-y-1">
+    <div className="space-y-1.5">
       <div className="flex items-center gap-3">
         <input
           type="color"
-          aria-label={`${label} color picker`}
-          value={valid ? value : '#000000'}
+          aria-label={`${label}: colour picker`}
+          value={valid ? value : designColors.light.ink.toLowerCase()}
           onChange={(e) => onChange(e.target.value.toLowerCase())}
-          className="w-10 h-10 rounded cursor-pointer border border-border bg-surface p-0.5 disabled:cursor-not-allowed"
+          className="size-11 shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-border-strong bg-surface p-1 sm:size-10"
         />
         <Input
           id={id}
-          aria-label={`${label} hex value`}
+          aria-label={`${label}: hex value`}
           value={value}
           spellCheck={false}
           autoComplete="off"
           maxLength={7}
           onChange={(e) => onChange(normalizeHexInput(e.target.value))}
-          className="flex-1 font-mono"
-          aria-invalid={!valid}
-          aria-describedby={valid ? undefined : `${id}-error`}
+          className="flex-1 tabular-nums"
+          aria-invalid={!!message || undefined}
+          aria-describedby={message ? `${id}-error` : undefined}
         />
       </div>
-      {!valid && (
-        <div id={`${id}-error`} className="text-[11px] text-danger">
-          Use a 6-digit hex color like #0f766e.
-        </div>
-      )}
+      {message ? (
+        <p id={`${id}-error`} className="text-sm font-medium text-danger">
+          {message}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -150,32 +178,19 @@ export function PaletteWarnings({ palette }: { palette: Palette }) {
   const warnings = paletteWarnings(palette);
   if (warnings.length === 0) return null;
   return (
-    <ul
-      aria-live="polite"
-      className="space-y-1.5 rounded-md border px-3 py-2 text-[12px] leading-snug"
-      style={{
-        borderColor: 'color-mix(in srgb, var(--color-highlight) 45%, transparent)',
-        background: 'color-mix(in srgb, var(--color-highlight) 8%, var(--color-surface))',
-        color: 'var(--color-ink)',
-      }}
-    >
-      {warnings.map((w) => (
-        <li key={w.message} className="flex gap-2">
-          <span
-            aria-hidden
-            style={{
-              color: w.level === 'error' ? 'var(--color-danger)' : 'var(--color-highlight)',
-            }}
-          >
-            ▲
-          </span>
-          <span>
-            <span className="sr-only">{w.level === 'error' ? 'Error: ' : 'Warning: '}</span>
+    <div aria-live="polite" className="rounded-[var(--radius-control)] bg-warning-soft px-3 py-2.5">
+      <p className="flex items-center gap-2 text-sm font-semibold text-warning">
+        <TriangleAlert aria-hidden className="size-4 shrink-0" />
+        {warnings.length === 1 ? 'Check this colour' : 'Check these colours'}
+      </p>
+      <ul className="mt-1 space-y-1 pl-6 text-sm text-ink">
+        {warnings.map((w) => (
+          <li key={w.message} className="list-disc">
             {w.message}
-          </span>
-        </li>
-      ))}
-    </ul>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -194,7 +209,7 @@ export function FontPicker({
   sample?: string;
 }) {
   return (
-    <fieldset aria-label={label} className="min-w-0 grid grid-cols-2 gap-2">
+    <fieldset aria-label={label} className="grid min-w-0 grid-cols-2 gap-2">
       {options.map((f) => {
         const on = value === f.id;
         return (
@@ -202,24 +217,26 @@ export function FontPicker({
             key={f.id}
             type="button"
             aria-pressed={on}
-            aria-label={`${f.label} — ${f.vibe}`}
+            aria-label={`${f.label}, ${f.vibe.toLowerCase()}`}
             onClick={() => onChange(f.id)}
-            className="px-3 py-2.5 rounded-md border bg-surface text-left transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
-            style={{
-              borderColor: on ? 'var(--color-ink)' : 'var(--color-border)',
-              boxShadow: on ? '0 0 0 1px var(--color-ink)' : undefined,
-            }}
+            className={cn(
+              'min-h-11 rounded-[var(--radius-control)] border bg-surface px-3 py-2.5 text-left transition-colors hover:bg-surface-mute',
+              on ? 'border-ink ring-1 ring-ink' : 'border-border-strong',
+              ring,
+            )}
           >
-            <div
-              className="text-[16px] leading-tight text-ink truncate"
+            <span
+              className="block truncate text-base leading-tight text-ink"
               style={{ fontFamily: fontStack(f.id) }}
             >
               {sample ?? f.label}
-            </div>
-            <div className="mt-0.5 text-[11px] text-ink-mute flex justify-between gap-2">
-              <span className="truncate">{sample ? `${f.label} · ${f.vibe}` : f.vibe}</span>
-              {on && <span aria-hidden>✓</span>}
-            </div>
+            </span>
+            <span className="mt-0.5 flex justify-between gap-2 text-xs text-ink-mute">
+              <span className="truncate">
+                {sample ? `${f.label}, ${f.vibe.toLowerCase()}` : f.vibe}
+              </span>
+              {on ? <Check aria-hidden className="size-3.5 shrink-0 text-ink" /> : null}
+            </span>
           </button>
         );
       })}

@@ -19,7 +19,7 @@ export default function BookWebOnlyScreen() {
       auto
       url={webUrl(AUTH_URL, path, params as Record<string, string | string[]>)}
       title="Continue in your browser"
-      body="This page (memberships and their payment setup) opens on the web. Come back here when you're done."
+      body="Memberships and their payment setup open on the web. Come back here when you're done."
     />
   );
 }

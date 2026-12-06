@@ -1,11 +1,16 @@
 'use client';
 
 import { fontStack, isHexColor, type Profession, readableTextOn } from '@udyamflow/tokens';
+import { cn } from '@udyamflow/ui';
+import { Check } from 'lucide-react';
 import type { BookingLayout } from '@/lib/booking-copy';
 import type { Palette } from './brand-controls';
 
 // Live miniature of the public booking page (app/book/[orgSlug]) used by
-// Settings → Branding: same CSS vars, fonts, density, copy and layout choice.
+// Settings → Branding and onboarding: same CSS vars, fonts, radius, density,
+// copy and layout choice, drawn with the same parts (check-marked picks,
+// date chips, slot grid, details, summary + button). Static: nothing in it
+// is focusable.
 
 export type PreviewBrand = Palette & {
   logoText: string;
@@ -43,25 +48,33 @@ export function LogoBadge({
 }) {
   return (
     <div
-      className="grid place-items-center font-semibold overflow-hidden shrink-0"
+      className={cn(
+        'grid shrink-0 place-items-center overflow-hidden font-semibold',
+        logoUrl && 'border border-border bg-surface',
+      )}
       style={{
         width: size,
         height: size,
-        fontSize: Math.round(size * 0.3),
-        background: logoUrl ? 'var(--color-surface)' : accent,
+        fontSize: Math.max(12, Math.round(size * 0.3)),
+        background: logoUrl ? undefined : accent,
         color: readableTextOn(accent),
         borderRadius: radius,
-        border: logoUrl ? '1px solid var(--color-border)' : undefined,
       }}
     >
       {logoUrl ? (
         // Tenant logos live on external object storage, not local assets.
-        <img src={logoUrl} alt="Your logo" className="w-full h-full object-contain" />
+        <img src={logoUrl} alt="Your logo" className="h-full w-full object-contain" />
       ) : (
         <span aria-hidden>{text}</span>
       )}
     </div>
   );
+}
+
+const CHIP = 'rounded-[var(--radius-control)] border';
+
+function Tick({ className }: { className?: string }) {
+  return <Check aria-hidden className={cn('size-3 shrink-0', className)} strokeWidth={3} />;
 }
 
 export function BookingPreview({
@@ -92,7 +105,8 @@ export function BookingPreview({
   mobile: boolean;
 }) {
   // While a hex is half-typed, keep previewing the last valid color.
-  const hex = (v: string, fb: string) => (isHexColor(v) ? v : isHexColor(fb) ? fb : '#1a1815');
+  const hex = (v: string, fb: string) =>
+    isHexColor(v) ? v : isHexColor(fb) ? fb : 'var(--color-ink)';
   const accent = hex(draft.accent, fallback.accent);
   const accentSoft = hex(draft.accentSoft, fallback.accentSoft);
   const accentInk = hex(draft.accentInk, fallback.accentInk);
@@ -100,10 +114,13 @@ export function BookingPreview({
     '--accent': accent,
     '--accent-soft': accentSoft,
     '--accent-ink': accentInk,
-    '--accent-fg': readableTextOn(accent),
+    '--accent-fg': isHexColor(accent) ? readableTextOn(accent) : 'var(--color-surface)',
     '--radius': `${draft.radius}px`,
+    '--radius-control': 'var(--radius)',
+    '--radius-container': 'calc(var(--radius) * 1.75)',
     '--tenant-font-display': fontStack(draft.fontDisplay),
     '--tenant-font-ui': fontStack(draft.fontUi),
+    '--font-display': 'var(--tenant-font-display)',
     fontFamily: 'var(--tenant-font-ui)',
   } as React.CSSProperties;
 
@@ -113,213 +130,273 @@ export function BookingPreview({
       : profession.sampleResources.slice(0, 3).map((r) => ({ name: r.name, title: r.title }));
   const slots = profession.sampleSlots.slice(0, mobile ? 6 : 8);
   const layout: BookingLayout = mobile ? 'stacked' : draft.bookingLayout;
+  const pickedSlot = slots[1] ?? slots[0] ?? '';
+  const days = ['Today', 'Tue', 'Wed', 'Thu', 'Fri'].slice(0, mobile ? 4 : 5);
 
-  const Header = (
-    <div className="flex items-center gap-2.5 min-w-0">
+  const Brand = (
+    <div className="flex min-w-0 items-center gap-2.5">
       <LogoBadge
-        size={36}
+        size={34}
         logoUrl={logoUrl}
         text={draft.logoText || initials(orgName)}
         accent={accent}
         radius={draft.radius}
       />
       <div className="min-w-0">
-        <div
-          className="text-[14px] font-semibold text-ink truncate"
-          style={{ fontFamily: 'var(--tenant-font-display)' }}
-        >
-          {orgName}
-        </div>
-        <div className="text-[11px] text-ink-mute truncate">
-          {locationName ?? 'Your first location'}
-        </div>
+        <div className="truncate font-display text-sm font-semibold">{orgName}</div>
+        <div className="truncate text-xs opacity-80">{locationName ?? 'Your first location'}</div>
       </div>
     </div>
   );
 
   const Title = (
     <div
-      className="font-medium tracking-tight text-ink break-words"
-      style={{
-        fontFamily: 'var(--tenant-font-display)',
-        fontSize: mobile ? 22 : 26,
-        lineHeight: 1.15,
-      }}
+      className="font-display font-semibold leading-tight break-words"
+      style={{ fontSize: mobile ? 20 : 24 }}
     >
       {headline}
     </div>
   );
-  const Intro = (color?: string) => (
-    <p
-      className="text-[13px] mt-2 leading-relaxed whitespace-pre-line break-words"
-      style={{ color: color ?? 'var(--color-ink-mute)' }}
-    >
+  const Intro = (
+    <p className="mt-1.5 whitespace-pre-line text-xs leading-relaxed break-words opacity-85">
       {intro}
     </p>
   );
 
-  const slotGrid = (cols: number) => (
-    <div
-      className="grid"
-      style={{ gap: 'var(--gap)', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
-    >
-      {slots.map((s, i) => (
-        <div
-          key={s}
-          className="grid place-items-center text-[12px] font-medium border tabular-nums"
-          style={{
-            minHeight: 'var(--row-h)',
-            borderRadius: 'var(--radius)',
-            borderColor: i === 1 ? 'var(--accent)' : 'var(--color-border)',
-            background: i === 1 ? 'var(--accent)' : 'var(--color-surface)',
-            color: i === 1 ? 'var(--accent-fg)' : 'var(--color-ink)',
-          }}
-        >
-          {s}
-        </div>
-      ))}
-    </div>
+  const Label = ({ children }: { children: React.ReactNode }) => (
+    <div className="mb-1.5 text-xs font-semibold text-ink">{children}</div>
   );
 
-  const Confirm = (
-    <div
-      className="mt-4 inline-block px-5 py-2.5 text-[13px] font-medium"
-      style={{
-        background: 'var(--accent)',
-        color: 'var(--accent-fg)',
-        borderRadius: 'var(--radius)',
-      }}
-    >
-      Confirm {slots[1]}
-    </div>
-  );
-
-  const People = (
-    <div className="flex flex-col" style={{ gap: 'var(--gap)' }}>
-      {people.map((p, i) => (
-        <div
-          key={`${p.name}-${i}`}
-          className="flex items-center gap-2 rounded-md border"
-          style={{
-            padding: 'calc(var(--pad) - 6px) calc(var(--pad) - 4px)',
-            borderColor:
-              i === 0 ? 'color-mix(in srgb, var(--accent) 40%, transparent)' : 'transparent',
-            background: i === 0 ? 'color-mix(in srgb, var(--accent) 8%, transparent)' : undefined,
-          }}
-        >
+  const People = (cols: number) => (
+    <div>
+      <Label>{profession.resourceLabel}</Label>
+      <div
+        className="grid"
+        style={{ gap: 'var(--gap)', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+      >
+        {people.map((p, i) => (
           <div
-            className="w-6 h-6 grid place-items-center text-[9px] font-semibold shrink-0"
-            style={{
-              background: i === 0 ? 'var(--accent)' : 'var(--color-surface-mute)',
-              color: i === 0 ? 'var(--accent-fg)' : 'var(--color-ink-mute)',
-              borderRadius: 'calc(var(--radius) - 2px)',
-            }}
+            key={`${p.name}-${i}`}
+            className={cn(
+              CHIP,
+              'flex items-center gap-2',
+              i === 0
+                ? 'border-accent bg-accent-soft shadow-[inset_0_0_0_1px_var(--accent)]'
+                : 'border-border-strong bg-surface',
+            )}
+            style={{ padding: 'calc(var(--pad) - 6px) calc(var(--pad) - 4px)' }}
           >
-            {initials(p.name)}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-medium text-ink">{p.name}</div>
+              {p.title && <div className="truncate text-xs text-ink-mute">{p.title}</div>}
+            </div>
+            <span
+              className={cn(
+                'grid size-4 shrink-0 place-items-center rounded-full border',
+                i === 0 ? 'border-accent bg-accent text-accent-fg' : 'border-border-strong',
+              )}
+            >
+              {i === 0 ? <Tick className="size-2.5" /> : null}
+            </span>
           </div>
-          <div className="min-w-0">
-            <div className="text-[12px] font-medium text-ink truncate">{p.name}</div>
-            {p.title && <div className="text-[10px] text-ink-mute truncate">{p.title}</div>}
+        ))}
+      </div>
+    </div>
+  );
+
+  const DateChips = (
+    <div>
+      <Label>Date</Label>
+      <div className="flex" style={{ gap: 6 }}>
+        {days.map((d, i) => (
+          <div
+            key={d}
+            className={cn(
+              CHIP,
+              'grid min-w-0 flex-1 place-items-center px-1 py-1 text-center',
+              i === 0
+                ? 'border-accent bg-accent text-accent-fg'
+                : i === 2
+                  ? 'border-border bg-surface-mute text-ink-soft'
+                  : 'border-border-strong bg-surface text-ink',
+            )}
+          >
+            <span className="text-xs leading-tight">{d}</span>
+            <span className="text-xs leading-tight">
+              {i === 0 ? <Tick className="mx-auto" /> : i === 2 ? 'No times' : ' '}
+            </span>
           </div>
-        </div>
-      ))}
+        ))}
+      </div>
+    </div>
+  );
+
+  const slotCell = (s: string, on: boolean) => (
+    <div
+      key={s}
+      className={cn(
+        CHIP,
+        'flex items-center justify-center gap-1 font-display text-xs font-medium tabular-nums',
+        on ? 'border-accent bg-accent text-accent-fg' : 'border-border-strong bg-surface text-ink',
+      )}
+      style={{ minHeight: 32 }}
+    >
+      {on ? <Tick /> : null}
+      {s}
+    </div>
+  );
+
+  const SlotGrid = (cols: number) => (
+    <div>
+      <Label>Time</Label>
+      <div
+        className="grid"
+        style={{ gap: 'var(--gap)', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+      >
+        {slots.map((s) => slotCell(s, s === pickedSlot))}
+      </div>
+    </div>
+  );
+
+  const Details = (
+    <div>
+      <Label>Your details</Label>
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: mobile ? '1fr' : '1fr 1fr' }}>
+        {['Name', 'Phone'].map((f) => (
+          <div
+            key={f}
+            className={cn(
+              CHIP,
+              'border-border-strong bg-surface px-2 py-1.5 text-xs text-ink-soft',
+            )}
+          >
+            {f}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
+  const Summary = mobile ? null : (
+    <div className="rounded-[var(--radius-container)] border border-border bg-surface p-3">
+      <div className="flex justify-between text-xs">
+        <span className="text-ink-mute">{people[0]?.name}</span>
+        <span className="font-medium text-ink tabular-nums">Today, {pickedSlot}</span>
+      </div>
+      <div className="mt-2.5 grid h-9 place-items-center rounded-[var(--radius-control)] bg-accent text-xs font-medium text-accent-fg">
+        Confirm booking
+      </div>
+    </div>
+  );
+
+  // Phones: the summary bar pinned to the bottom, like the real page.
+  const StickyBar = mobile ? (
+    <div className="flex items-center gap-2 border-t border-border bg-surface px-3 py-2.5">
+      <div className="min-w-0 flex-1 text-xs">
+        <div className="truncate font-medium text-ink tabular-nums">Today, {pickedSlot}</div>
+        <div className="truncate text-ink-mute">{people[0]?.name}</div>
+      </div>
+      <div className="grid h-9 shrink-0 place-items-center rounded-[var(--radius-control)] bg-accent px-3 text-xs font-medium text-accent-fg">
+        Confirm booking
+      </div>
+    </div>
+  ) : null;
+
+  const stack = (...nodes: React.ReactNode[]) => (
+    <div className="grid" style={{ gap: 'calc(var(--pad) + 4px)' }}>
+      {nodes}
     </div>
   );
 
   let body: React.ReactNode;
   if (layout === 'sidebar') {
     body = (
-      <div className="grid grid-cols-[34%_1fr] min-h-[420px]">
+      <div className="grid min-h-[420px] grid-cols-[34%_1fr]">
         <div className="border-r border-border bg-surface" style={{ padding: 'var(--pad-lg)' }}>
-          {Header}
-          <div className="mt-5 text-[9px] uppercase tracking-wider text-ink-soft font-mono mb-2">
-            {profession.resourcePlural}
-          </div>
-          {People}
+          <div className="text-ink">{Brand}</div>
+          <div className="mt-5">{People(1)}</div>
         </div>
-        <div style={{ padding: 'var(--pad-lg)' }}>
-          {Title}
-          {Intro()}
-          <div className="mt-5">{slotGrid(4)}</div>
-          {Confirm}
+        <div className="text-ink" style={{ padding: 'var(--pad-lg)' }}>
+          {stack(
+            <div key="t">
+              {Title}
+              <div className="text-ink-mute">{Intro}</div>
+            </div>,
+            <div key="d">{DateChips}</div>,
+            <div key="s">{SlotGrid(4)}</div>,
+            <div key="f">{Details}</div>,
+            <div key="c">{Summary}</div>,
+          )}
         </div>
       </div>
     );
   } else if (layout === 'stacked') {
     body = (
-      <div style={{ padding: mobile ? 12 : 'var(--pad-lg)' }}>
-        <div className="bg-surface border border-border rounded-xl overflow-hidden">
-          <div style={{ background: 'var(--accent-soft)', padding: 'var(--pad-lg)' }}>
-            {Header}
+      <div style={{ padding: mobile ? 10 : 'var(--pad-lg)' }}>
+        <div className="overflow-hidden rounded-[var(--radius-container)] border border-border bg-surface">
+          <div className="bg-accent-soft text-accent-ink" style={{ padding: 'var(--pad-lg)' }}>
+            {Brand}
             <div className="mt-4">{Title}</div>
-            {Intro('var(--accent-ink)')}
+            {Intro}
           </div>
           <div style={{ padding: 'var(--pad-lg)' }}>
-            {mobile && (
-              <div className="mb-4">
-                <div className="text-[9px] uppercase tracking-wider text-ink-soft font-mono mb-2">
-                  {profession.resourcePlural}
-                </div>
-                {People}
-              </div>
+            {stack(
+              <div key="p">{People(mobile ? 1 : 2)}</div>,
+              <div key="d">{DateChips}</div>,
+              <div key="s">{SlotGrid(mobile ? 3 : 4)}</div>,
+              <div key="f">{Details}</div>,
+              Summary ? <div key="c">{Summary}</div> : null,
             )}
-            {slotGrid(mobile ? 3 : 4)}
-            {Confirm}
           </div>
+          {StickyBar}
         </div>
       </div>
     );
   } else {
-    const cols = ['Today', 'Tue', 'Wed', 'Thu'];
+    const cols = days.slice(0, 4);
     body = (
-      <div style={{ padding: 'var(--pad-lg)' }}>
-        <div className="mb-5">{Header}</div>
-        {(customHeadline || customIntro) && (
-          <div className="mb-5">
-            {customHeadline && Title}
-            {customIntro && Intro()}
-          </div>
-        )}
+      <div className="text-ink" style={{ padding: 'var(--pad-lg)' }}>
+        <div className="mb-4">{Brand}</div>
+        <div className="mb-4">
+          {Title}
+          <div className="text-ink-mute">{Intro}</div>
+        </div>
         <div
-          className="bg-surface border border-border rounded-xl"
+          className="rounded-[var(--radius-container)] border border-border bg-surface"
           style={{ padding: 'var(--pad-lg)' }}
         >
-          <div className="grid grid-cols-4" style={{ gap: 'var(--gap)' }}>
-            {cols.map((c, ci) => (
-              <div key={c} className="flex flex-col" style={{ gap: 'var(--gap)' }}>
-                <div className="text-[11px] font-medium text-ink">{c}</div>
-                {slots.slice(ci, ci + 3).map((s, si) => {
-                  const on = ci === 0 && si === 1;
-                  return (
-                    <div
-                      key={s}
-                      className="grid place-items-center text-[12px] font-medium border tabular-nums"
-                      style={{
-                        minHeight: 'var(--row-h)',
-                        borderRadius: 'var(--radius)',
-                        borderColor: on ? 'var(--accent)' : 'var(--color-border)',
-                        background: on ? 'var(--accent)' : 'var(--color-surface)',
-                        color: on ? 'var(--accent-fg)' : 'var(--color-ink)',
-                      }}
-                    >
-                      {s}
-                    </div>
-                  );
-                })}
+          {stack(
+            <div key="p">{People(3)}</div>,
+            <div key="w">
+              <Label>Time</Label>
+              <div className="grid grid-cols-4" style={{ gap: 'var(--gap)' }}>
+                {cols.map((c, ci) => (
+                  <div key={c} className="flex flex-col" style={{ gap: 6 }}>
+                    <div className="text-xs font-medium text-ink">{c}</div>
+                    {slots.slice(ci, ci + 3).map((s, si) => slotCell(s, ci === 0 && si === 1))}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-          {Confirm}
+            </div>,
+            <div key="f">{Details}</div>,
+            <div key="c">{Summary}</div>,
+          )}
         </div>
       </div>
     );
   }
 
+  // Custom copy is shown on every layout; the flags are kept for callers.
+  void customHeadline;
+  void customIntro;
+
   return (
-    <div className="rounded-2xl border border-border bg-surface-mute p-4 overflow-hidden">
+    <div className="overflow-hidden rounded-[var(--radius-container)] border border-border bg-surface-mute p-4">
       <div
         data-density={draft.density}
-        className="mx-auto bg-bg border border-border rounded-xl overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,.05)] transition-[max-width] duration-300"
+        aria-label="Preview of your booking page"
+        role="img"
+        className="mx-auto overflow-hidden rounded-[var(--radius-container)] border border-border bg-bg shadow-pop transition-[max-width] duration-300"
         style={{
           ...vars,
           maxWidth: mobile ? 375 : '100%',

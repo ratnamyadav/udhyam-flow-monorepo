@@ -1,7 +1,8 @@
 import { Redirect, Stack } from 'expo-router';
-import { ActivityIndicator, View } from 'react-native';
+import { LoadingScreen } from '@/components/ui';
 import { useSession } from '@/lib/auth';
 import { SetupProvider } from '@/lib/setup';
+import { colors } from '@/lib/theme';
 
 // Workspace setup on phone and tablet. Each step is its own screen so the
 // native back gesture / Android back button move between steps; the answers
@@ -9,18 +10,12 @@ import { SetupProvider } from '@/lib/setup';
 export default function SetupLayout() {
   const { data: session, isPending } = useSession();
 
-  if (isPending) {
-    return (
-      <View className="flex-1 bg-bg items-center justify-center">
-        <ActivityIndicator color="#1a1815" />
-      </View>
-    );
-  }
+  if (isPending) return <LoadingScreen />;
   if (!session) return <Redirect href="/sign-in" />;
 
   return (
     <SetupProvider>
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#fbfaf8' } }}>
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bg } }}>
         {/* Once the workspace exists there's nothing to go back to. */}
         <Stack.Screen name="team" options={{ gestureEnabled: false }} />
         <Stack.Screen name="done" options={{ gestureEnabled: false }} />

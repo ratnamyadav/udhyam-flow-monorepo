@@ -1,30 +1,62 @@
-import { useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { Alert, ScrollView, View } from 'react-native';
 import { DateStrip } from '@/components/date-strip';
-import { ResponsiveContent } from '@/components/responsive';
-import { Button, Chip, Field, SectionLabel, SkeletonRows } from '@/components/ui';
+import { confirm, useToast } from '@/components/feedback';
+import { GUTTER, Screen, ScreenHeader } from '@/components/screen';
+import { Text } from '@/components/text';
+import {
+  Button,
+  Card,
+  Chip,
+  ChipGroup,
+  ErrorState,
+  IconButton,
+  ListRow,
+  Notice,
+  SectionLabel,
+  SkeletonRows,
+  TextField,
+} from '@/components/ui';
 import {
   addDays,
-  calendarDateParts,
+  calendarDateLabel,
   formatDateTime,
   formatDay,
   formatTime,
   todayInTimeZone,
 } from '@/lib/format';
 import { haptic } from '@/lib/haptics';
+import { colors } from '@/lib/theme';
 import { errorMessage, trpc } from '@/lib/trpc';
 
-const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+// Half-hour steps from 6 am to 11 pm, labelled in the device's time style.
+const TIMES = Array.from({ length: 35 }, (_, i) => {
+  const min = 6 * 60 + i * 30;
+  return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+});
+const timeLabel = (hhmm: string) => {
+  const [h, m] = hhmm.split(':').map(Number);
+  return formatTime(new Date(Date.UTC(2000, 0, 1, h ?? 0, m ?? 0)), 'UTC');
+};
+const PRESETS: { label: string; from: string; to: string }[] = [
+  { label: 'Lunch', from: '13:00', to: '14:00' },
+  { label: 'Morning', from: '08:00', to: '13:00' },
+  { label: 'Afternoon', from: '13:00', to: '18:00' },
+  { label: 'Evening', from: '17:00', to: '21:00' },
+];
 
 // Holidays, leave and breaks. Blocked time disappears from the booking page;
 // bookings already inside it stay put and are listed so they can be moved.
-// Ported from feat/agent-mcp onto the app's shared components.
 export default function TimeOffScreen() {
+  const toast = useToast();
   const utils = trpc.useUtils();
+  const scrollRef = useRef<ScrollView>(null);
   const list = trpc.timeOff.list.useQuery();
   const resources = trpc.resource.list.useQuery();
   const locations = trpc.location.list.useQuery();
-  const membership = trpc.auth.activeMembership.useQuery();
+  const membership = trpc.auth.activeMembership.useQuery(undefined, {
+    meta: { handlesNoOrganization: true },
+  });
   // Closing a whole location is for owners and admins (the server enforces it).
   const isAdmin = membership.data?.role === 'owner' || membership.data?.role === 'admin';
 
@@ -49,13 +81,18 @@ export default function TimeOffScreen() {
   const [from, setFrom] = useState('13:00');
   const [to, setTo] = useState('14:00');
   const [reason, setReason] = useState('');
+  const [justAdded, setJustAdded] = useState<string | null>(null);
 
   const start = startDate ?? todayInTimeZone(selected?.timezone);
   const add = trpc.timeOff.add.useMutation({
     onSuccess: async (res) => {
       haptic.success();
       setReason('');
+      setJustAdded(res.id);
       await Promise.all([utils.timeOff.list.invalidate(), utils.booking.invalidate()]);
+      // Show the new entry at the top of the list, and say it out loud.
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+      toast.success(`Time off added for ${selected?.label ?? 'your team'}`);
       if (res.conflicts.length) {
         Alert.alert(
           `${res.conflicts.length} booking${res.conflicts.length > 1 ? 's are' : ' is'} in this time`,
@@ -68,13 +105,16 @@ export default function TimeOffScreen() {
     onError: () => haptic.warning(),
   });
   const remove = trpc.timeOff.remove.useMutation({
-    onSuccess: () => utils.timeOff.list.invalidate(),
+    onSuccess: async () => {
+      await utils.timeOff.list.invalidate();
+      toast.success('Time off removed');
+    },
   });
 
-  const timesOk = !partDay || (HHMM.test(from) && HHMM.test(to) && from < to);
+  const timesOk = !partDay || from < to;
 
   function submit() {
-    if (!selected) return;
+    if (!selected || !timesOk) return;
     const [kind, id] = selected.value.split(':');
     add.mutate({
       locationId: kind === 'loc' ? id : undefined,
@@ -87,180 +127,221 @@ export default function TimeOffScreen() {
     });
   }
 
+  async function confirmRemove(id: string, name: string) {
+    const ok = await confirm({
+      title: 'Remove this time off?',
+      message: `${name} becomes bookable again for that time.`,
+      confirmLabel: 'Remove time off',
+      cancelLabel: 'Keep it',
+      destructive: true,
+    });
+    if (ok) remove.mutate({ id });
+  }
+
   return (
-    <ScrollView
-      className="flex-1 bg-bg"
-      contentContainerClassName="px-6 pt-2 pb-16"
-      keyboardShouldPersistTaps="handled"
+    <Screen
+      width="form"
+      scrollRef={scrollRef}
+      header={
+        <ScreenHeader back backHref="/bookings" backLabel="Back to bookings" title="Time off" />
+      }
     >
-      <ResponsiveContent variant="form">
-        <Text className="text-sm text-ink-mute leading-relaxed mt-2">
-          Blocked time disappears from your booking page. Bookings already in that time stay put.
-        </Text>
+      <Text className="text-sm text-ink-mute">
+        Blocked time disappears from your booking page. Bookings already in that time stay put.
+      </Text>
 
-        <SectionLabel>Upcoming</SectionLabel>
-        {list.isLoading ? (
-          <SkeletonRows count={2} />
-        ) : (
-          <View className="bg-surface border border-border rounded-xl overflow-hidden">
-            {list.error ? (
-              <Text className="text-sm text-danger p-4">{errorMessage(list.error)}</Text>
-            ) : !list.data?.length ? (
-              <Text className="text-sm text-ink-mute p-4">Nothing blocked yet.</Text>
-            ) : (
-              list.data.map((t, i) => {
-                const name = t.resourceName ?? `Everyone at ${t.locationName}`;
-                const canRemove = !!t.resourceId || isAdmin;
-                return (
-                  <View
-                    key={t.id}
-                    className={`flex-row items-center justify-between gap-3 px-4 py-3 ${
-                      i > 0 ? 'border-t border-border' : ''
-                    }`}
-                  >
-                    <View className="flex-1">
-                      <Text className="text-sm font-medium text-ink">{name}</Text>
-                      <Text className="text-xs text-ink-mute">
-                        {formatSpan(t.startsAt, t.endsAt, t.timezone)}
-                        {t.reason ? `, ${t.reason}` : ''}
-                      </Text>
-                    </View>
-                    {canRemove ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove time off for ${name}`}
+      <SectionLabel>Coming up</SectionLabel>
+      {list.isLoading ? (
+        <SkeletonRows count={2} />
+      ) : list.error ? (
+        <ErrorState
+          message={errorMessage(list.error)}
+          onRetry={() => void list.refetch()}
+          retrying={list.isFetching}
+        />
+      ) : !list.data?.length ? (
+        <Card>
+          <Text className="text-sm text-ink-mute">Nothing blocked yet.</Text>
+        </Card>
+      ) : (
+        <Card padded={false}>
+          {list.data.map((t, i) => {
+            const name = t.resourceName ?? `Everyone at ${t.locationName}`;
+            const canRemove = !!t.resourceId || isAdmin;
+            const isNew = t.id === justAdded;
+            return (
+              <View key={t.id} className={isNew ? 'bg-success-soft' : undefined}>
+                <ListRow
+                  divider={i > 0}
+                  title={name}
+                  subtitle={`${formatSpan(t.startsAt, t.endsAt, t.timezone)}${t.reason ? `, ${t.reason}` : ''}`}
+                  meta={isNew ? 'Just added' : null}
+                  chevron={false}
+                  right={
+                    canRemove ? (
+                      <IconButton
+                        icon="trash-2"
+                        label={`Remove time off for ${name}`}
+                        color={colors.danger}
                         disabled={remove.isPending}
-                        hitSlop={8}
-                        onPress={() =>
-                          Alert.alert('Remove this time off?', 'The time becomes bookable again.', [
-                            { text: 'Keep', style: 'cancel' },
-                            {
-                              text: 'Remove',
-                              style: 'destructive',
-                              onPress: () => remove.mutate({ id: t.id }),
-                            },
-                          ])
-                        }
-                        className="min-h-10 px-2 justify-center"
-                      >
-                        <Text className="text-sm text-danger">Remove</Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                );
-              })
-            )}
-          </View>
-        )}
-        {remove.error ? (
-          <Text className="text-sm text-danger mt-2">{errorMessage(remove.error)}</Text>
-        ) : null}
-
-        <Text accessibilityRole="header" className="text-lg font-semibold text-ink mt-9">
-          Block time
-        </Text>
-
-        <SectionLabel>Who</SectionLabel>
-        <View accessibilityRole="radiogroup" className="flex-row flex-wrap gap-2">
-          {options.map((o) => (
-            <Chip
-              key={o.value}
-              label={o.label}
-              on={o.value === selected?.value}
-              onPress={() => setWho(o.value)}
-            />
-          ))}
+                        onPress={() => void confirmRemove(t.id, name)}
+                      />
+                    ) : null
+                  }
+                />
+              </View>
+            );
+          })}
+        </Card>
+      )}
+      {remove.error ? (
+        <View className="mt-2">
+          <Notice tone="danger">{errorMessage(remove.error)}</Notice>
         </View>
+      ) : null}
 
-        <SectionLabel>From</SectionLabel>
-        <DateStrip timezone={selected?.timezone} value={start} onChange={setStartDate} days={60} />
+      <Text accessibilityRole="header" className="text-xl font-display font-semibold text-ink mt-9">
+        Block time
+      </Text>
 
-        <SectionLabel>How long</SectionLabel>
-        <View accessibilityRole="radiogroup" className="flex-row flex-wrap gap-2">
-          <Chip label="Whole days" on={!partDay} onPress={() => setPartDay(false)} />
-          <Chip label="Part of the day" on={partDay} onPress={() => setPartDay(true)} />
-        </View>
-        {partDay ? (
-          <View className="flex-row gap-3 mt-3">
-            <View className="flex-1">
-              <Field
-                label="From"
-                value={from}
-                onChangeText={(t) => setFrom(t.trim())}
-                keyboardType="numbers-and-punctuation"
-                maxLength={5}
-              />
-            </View>
-            <View className="flex-1">
-              <Field
-                label="To"
-                value={to}
-                onChangeText={(t) => setTo(t.trim())}
-                keyboardType="numbers-and-punctuation"
-                maxLength={5}
-              />
-            </View>
-          </View>
-        ) : (
-          <View className="flex-row items-center gap-4 mt-3">
-            <Stepper
-              label="−"
-              a11y="One day fewer"
-              onPress={() => setDays((d) => Math.max(1, d - 1))}
-            />
-            <Text className="text-base text-ink flex-1">
-              {days} day{days > 1 ? 's' : ''}
-              {days > 1 ? `, until ${dayLabel(addDays(start, days - 1))}` : ''}
-            </Text>
-            <Stepper
-              label="+"
-              a11y="One more day"
-              onPress={() => setDays((d) => Math.min(60, d + 1))}
-            />
-          </View>
-        )}
-
-        <View className="mt-5">
-          <Field
-            label="Reason (optional)"
-            value={reason}
-            onChangeText={setReason}
-            placeholder="Diwali, leave, lunch…"
-            maxLength={200}
+      <SectionLabel>Who</SectionLabel>
+      <ChipGroup label="Who">
+        {options.map((o) => (
+          <Chip
+            key={o.value}
+            label={o.label}
+            selected={o.value === selected?.value}
+            onPress={() => setWho(o.value)}
           />
-        </View>
+        ))}
+      </ChipGroup>
 
-        {!timesOk ? (
-          <Text className="text-sm text-danger mt-4">
-            Use times like 13:00, with To after From.
+      <SectionLabel>From</SectionLabel>
+      <DateStrip timezone={selected?.timezone} value={start} onChange={setStartDate} days={91} />
+
+      <SectionLabel>How long</SectionLabel>
+      <ChipGroup label="How long">
+        <Chip label="Whole days" selected={!partDay} onPress={() => setPartDay(false)} />
+        <Chip label="Part of the day" selected={partDay} onPress={() => setPartDay(true)} />
+      </ChipGroup>
+      {partDay ? (
+        <View className="mt-4 gap-4">
+          <ChipGroup label="Quick picks">
+            {PRESETS.map((p) => (
+              <Chip
+                key={p.label}
+                label={p.label}
+                sub={`${timeLabel(p.from)} – ${timeLabel(p.to)}`}
+                selected={from === p.from && to === p.to}
+                onPress={() => {
+                  haptic.tap();
+                  setFrom(p.from);
+                  setTo(p.to);
+                }}
+              />
+            ))}
+          </ChipGroup>
+          <TimeRow label="Starts" value={from} onChange={setFrom} />
+          <TimeRow label="Ends" value={to} onChange={setTo} />
+        </View>
+      ) : (
+        <View className="flex-row items-center gap-3 mt-3">
+          <IconButton
+            icon="minus"
+            label="One day fewer"
+            disabled={days <= 1}
+            onPress={() => setDays((d) => Math.max(1, d - 1))}
+          />
+          <Text className="text-base text-ink flex-1 text-center" accessibilityLiveRegion="polite">
+            {days} day{days > 1 ? 's' : ''}
+            {days > 1 ? `, until ${calendarDateLabel(addDays(start, days - 1))}` : ''}
           </Text>
-        ) : null}
-        {add.error ? (
-          <Text className="text-sm text-danger mt-4">{errorMessage(add.error)}</Text>
-        ) : null}
-        <View className="mt-6">
-          <Button
-            tone="primary"
-            label="Block time"
-            busy={add.isPending}
-            disabled={!selected || !timesOk}
-            onPress={submit}
+          <IconButton
+            icon="plus"
+            label="One more day"
+            disabled={days >= 60}
+            onPress={() => setDays((d) => Math.min(60, d + 1))}
           />
         </View>
-      </ResponsiveContent>
-    </ScrollView>
+      )}
+
+      <View className="mt-6">
+        <TextField
+          label="Reason"
+          optional
+          value={reason}
+          onChangeText={setReason}
+          placeholder="Diwali, leave, lunch…"
+          maxLength={200}
+          returnKeyType="done"
+          onSubmitEditing={submit}
+        />
+      </View>
+
+      {!timesOk ? (
+        <View className="mt-4">
+          <Notice tone="warning">The end time has to be after the start time.</Notice>
+        </View>
+      ) : null}
+      {add.error ? (
+        <View className="mt-4">
+          <Notice tone="danger">{errorMessage(add.error)}</Notice>
+        </View>
+      ) : null}
+      <View className="mt-6">
+        <Button
+          tone="primary"
+          label="Block time"
+          busy={add.isPending}
+          busyLabel="Blocking…"
+          disabled={!selected || !timesOk}
+          onPress={submit}
+        />
+      </View>
+    </Screen>
   );
 }
 
-// "Tue 6 Oct" for a calendar date, without a timezone round-trip.
-function dayLabel(ymd: string) {
-  const p = calendarDateParts(ymd);
-  return `${p.weekday} ${p.day} ${p.month}`;
+function TimeRow({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <View>
+      <Text className="text-sm font-medium text-ink mb-1.5">
+        {label}: <Text className="font-semibold">{timeLabel(value)}</Text>
+      </Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ marginHorizontal: -GUTTER }}
+        contentContainerStyle={{ paddingHorizontal: GUTTER, gap: 8 }}
+        accessibilityRole="radiogroup"
+        accessibilityLabel={label}
+      >
+        {TIMES.map((t) => (
+          <Chip key={t} label={timeLabel(t)} selected={t === value} onPress={() => onChange(t)} />
+        ))}
+      </ScrollView>
+    </View>
+  );
 }
 
 // Whole days are stored midnight → midnight; show them as dates.
 function formatSpan(start: Date, end: Date, tz: string) {
-  const midnight = (d: Date) => /^(00|24):00$/.test(formatTime(d, tz));
+  const hm = (d: Date) =>
+    new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: tz,
+    }).format(d);
+  const midnight = (d: Date) => /^(00|24):00$/.test(hm(d));
   if (midnight(start) && midnight(end)) {
     const first = formatDay(start, tz);
     const last = formatDay(new Date(end.getTime() - 1), tz);
@@ -268,17 +349,4 @@ function formatSpan(start: Date, end: Date, tz: string) {
   }
   const sameDay = formatDay(start, tz) === formatDay(end, tz);
   return `${formatDateTime(start, tz)} – ${sameDay ? formatTime(end, tz) : formatDateTime(end, tz)}`;
-}
-
-function Stepper({ label, a11y, onPress }: { label: string; a11y: string; onPress: () => void }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={a11y}
-      className="w-11 h-11 rounded-md border border-border bg-surface items-center justify-center active:opacity-90"
-    >
-      <Text className="text-lg text-ink">{label}</Text>
-    </Pressable>
-  );
 }

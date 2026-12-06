@@ -3,15 +3,14 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
+import { AuthFallback } from '@/components/auth/auth-fallback';
 import { EmailCodeForm } from '@/components/auth/email-code-form';
 import { SocialButtons } from '@/components/auth/social-buttons';
 import { safeCallbackUrl } from '@/lib/safe-redirect';
 
 export default function SignInPage() {
   return (
-    <Suspense
-      fallback={<div className="w-full max-w-[400px] text-[13px] text-ink-mute">Loading…</div>}
-    >
+    <Suspense fallback={<AuthFallback />}>
       <SignInInner />
     </Suspense>
   );
@@ -27,12 +26,18 @@ function SignInInner() {
       : `/sign-up?callbackUrl=${encodeURIComponent(callbackUrl)}`;
 
   return (
-    <div className="w-full max-w-[400px]">
-      <h1 className="text-[32px] font-medium tracking-tight text-ink mb-2">Welcome back</h1>
-      <p className="text-[14px] text-ink-mute mb-8">
-        Don't have an account?{' '}
-        <Link href={signUpHref} className="text-ink underline underline-offset-4">
-          Start free
+    <div className="w-full max-w-md">
+      <h1 className="font-display text-3xl font-bold leading-tight text-ink [font-stretch:112%]">
+        Sign in
+      </h1>
+      <p className="mb-8 mt-3 text-base text-ink-mute">
+        We'll email you a 6-digit code, no password needed. If the email is new to UdyamFlow,
+        signing in creates your account.{' '}
+        <Link
+          href={signUpHref}
+          className="text-ink underline decoration-border-strong underline-offset-4 hover:decoration-ink"
+        >
+          Start free instead
         </Link>
       </p>
 

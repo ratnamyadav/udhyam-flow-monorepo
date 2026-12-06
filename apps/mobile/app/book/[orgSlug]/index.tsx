@@ -1,527 +1,477 @@
+import { formatDuration } from '@udyamflow/tokens';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { type ReactNode, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, Text, TextInput, type TextInputProps, View } from 'react-native';
-import { ResponsiveContent } from '@/components/responsive';
+import { useMemo, useRef, useState } from 'react';
+import { type TextInput as RNTextInput, type ScrollView, View } from 'react-native';
+import { Screen, ScreenHeader } from '@/components/screen';
+import { SlotPicker } from '@/components/slot-picker';
+import { Text } from '@/components/text';
+import {
+  Button,
+  Chip,
+  ChipGroup,
+  EmptyState,
+  ErrorState,
+  Notice,
+  SectionLabel,
+  SkeletonRows,
+  TextField,
+} from '@/components/ui';
+import { BOOKABLE_DAYS, useBookingSelection } from '@/lib/booking-selection';
+import { BrandHeader, useTenantBranding } from '@/lib/branding';
 import { LEGAL_URLS } from '@/lib/env';
+import { addDays, calendarDateLabel, formatMoney, formatTime, zoneNote } from '@/lib/format';
 import { haptic } from '@/lib/haptics';
-import { type BrandColors, BrandHeader, useTenantBranding } from '../../../lib/branding';
-import { addDays, calendarDateParts, formatMoney, todayInTimeZone } from '../../../lib/format';
-import { errorMessage, trpc, trpcErrorCode } from '../../../lib/trpc';
+import { errorMessage, trpc, trpcErrorCode } from '@/lib/trpc';
+import { type ContactErrors, validateContact } from '@/lib/validate';
 
-// Per-tenant booking surface — location / resource / service / date pickers,
-// slot grid, customer form. Calls the same public procedures the web flow
-// uses; paid services hand off to the hosted checkout in an in-app browser.
+// Per-business booking page: location / person / service / date pickers, a
+// slot grid, the customer form and a sticky summary with the one action.
+// Calls the same public procedures as the web flow; paid services continue to
+// the hosted checkout from the confirmation screen.
 
-type Slot = { start: string; end: string; displayTime: string };
-
-const BOOKABLE_DAYS = 14;
+// How many days of availability to ask for at once (server max is 42).
+const AVAILABILITY_WINDOW = 28;
 
 export default function BookTenantScreen() {
   const router = useRouter();
-  const { orgSlug, membership: membershipId } = useLocalSearchParams<{
+  const params = useLocalSearchParams<{
     orgSlug: string;
     membership?: string;
+    source?: string;
+    utm_source?: string;
   }>();
+  const { orgSlug, membership: membershipId } = params;
+  // Booking-link attribution (?source=instagram); the server sanitizes it.
+  const source = (params.source || params.utm_source || '').slice(0, 200) || undefined;
+
   const benefit = trpc.membership.benefit.useQuery(
     { orgSlug, subscriptionId: membershipId ?? '' },
     { enabled: !!membershipId },
   );
-
   const locations = trpc.location.listForTenant.useQuery({ orgSlug });
   const resources = trpc.resource.listForTenant.useQuery({ orgSlug });
   const services = trpc.service.listForTenant.useQuery({ orgSlug });
-  const { branding, colors } = useTenantBranding(orgSlug);
+  const brand = useTenantBranding(orgSlug);
+  const { branding, colors } = brand;
 
-  const [locationId, setLocationId] = useState<string | null>(null);
-  const [resourceId, setResourceId] = useState<string | null>(null);
-  const [serviceId, setServiceId] = useState<string | null>(null);
-  const [date, setDate] = useState<string | null>(null);
-  const [selected, setSelected] = useState<Slot | null>(null);
+  const sel = useBookingSelection({
+    locations: locations.data ?? [],
+    resources: resources.data ?? [],
+    services: services.data ?? [],
+    preferLocationsWithResources: true,
+  });
+
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [redirecting, setRedirecting] = useState(false);
+  const [errors, setErrors] = useState<ContactErrors>({});
   const scrollRef = useRef<ScrollView>(null);
   const detailsY = useRef(0);
+  const nameRef = useRef<RNTextInput>(null);
+  const phoneRef = useRef<RNTextInput>(null);
+  const emailRef = useRef<RNTextInput>(null);
 
-  // --- Derived selection (falls back to the first valid option) -------------
-  const locationList = locations.data ?? [];
-  const resourceList = resources.data ?? [];
-  const location =
-    locationList.find((l) => l.id === locationId) ??
-    locationList.find((l) => resourceList.some((r) => r.locationId === l.id)) ??
-    locationList[0];
-  const effectiveLocationId = location?.id ?? resourceList[0]?.locationId;
-  const timezone = location?.timezone;
-
-  const resourcesHere = resourceList.filter((r) => r.locationId === effectiveLocationId);
-  const resource = resourcesHere.find((r) => r.id === resourceId) ?? resourcesHere[0];
-
-  // Empty `resourceIds` = offered by every resource.
-  const eligibleServices = (services.data ?? []).filter(
-    (s) => !resource || s.resourceIds.length === 0 || s.resourceIds.includes(resource.id),
-  );
-  const serviceRequired = eligibleServices.length > 0;
-  const service =
-    eligibleServices.find((s) => s.id === serviceId) ??
-    (eligibleServices.length === 1 ? eligibleServices[0] : undefined);
-
-  const today = todayInTimeZone(timezone);
-  const days = useMemo(
-    () => Array.from({ length: BOOKABLE_DAYS }, (_, i) => addDays(today, i)),
-    [today],
-  );
-  const effectiveDate = date && days.includes(date) ? date : today;
-
-  const slotsEnabled = !!effectiveLocationId && !!resource && (!serviceRequired || !!service);
   const slotsQuery = trpc.booking.listSlots.useQuery(
     {
       orgSlug,
-      locationId: effectiveLocationId ?? '',
-      resourceId: resource?.id ?? '',
-      serviceId: service?.id,
-      date: effectiveDate,
+      locationId: sel.location?.id ?? '',
+      resourceId: sel.resource?.id ?? '',
+      serviceId: sel.service?.id,
+      date: sel.date,
     },
-    { enabled: slotsEnabled },
+    { enabled: sel.ready },
   );
-  const slots: Slot[] = slotsQuery.data?.slots ?? [];
-  const slotsTimezone = slotsQuery.data?.timezone ?? timezone ?? '';
+  const timezone = slotsQuery.data?.timezone ?? sel.timezone;
 
-  // --- Mutations ------------------------------------------------------------
-  const createCheckout = trpc.payment.createCheckout.useMutation();
+  // Free-time counts for a window of days around what's on screen, so full
+  // days are greyed out and month jumps land on a day with times.
+  const [windowStart, setWindowStart] = useState<string | null>(null);
+  const anchor =
+    windowStart && sel.date >= windowStart && sel.date < addDays(windowStart, AVAILABILITY_WINDOW)
+      ? windowStart
+      : sel.date;
+  const availableDays = trpc.booking.availableDays.useQuery(
+    {
+      orgSlug,
+      locationId: sel.location?.id ?? '',
+      resourceId: sel.resource?.id ?? '',
+      serviceId: sel.service?.id,
+      from: anchor,
+      days: AVAILABILITY_WINDOW,
+    },
+    { enabled: sel.ready, placeholderData: (prev) => prev },
+  );
+  // Whether a priced service is paid online (a gateway is set up for its
+  // currency) or at the visit — the button must say which.
+  const serviceCurrency = sel.service?.currency;
+  const onlinePayment = trpc.booking.onlinePayment.useQuery(
+    { currencies: serviceCurrency ? [serviceCurrency] : [] },
+    { enabled: !!serviceCurrency, staleTime: 5 * 60_000 },
+  );
+  const paysOnline = serviceCurrency
+    ? (onlinePayment.data?.[serviceCurrency.toUpperCase()] ?? true)
+    : false;
+  const availability = useMemo(
+    () => new Map((availableDays.data?.days ?? []).map((d) => [d.date, d.count])),
+    [availableDays.data],
+  );
+
   const create = trpc.booking.create.useMutation({
-    onSuccess: async (res) => {
+    onSuccess: (res) => {
       haptic.success();
-      const confirmation = {
-        pathname: '/book/[orgSlug]/confirmation' as const,
-        params: { orgSlug, booking: res.id, ref: res.referenceCode },
-      };
-      if (res.requiresPayment) {
-        setRedirecting(true);
-        try {
-          const { redirectUrl } = await createCheckout.mutateAsync({ bookingId: res.id });
-          await WebBrowser.openBrowserAsync(redirectUrl);
-        } catch {
-          // The confirmation screen shows the pending state and can retry
-          // opening the checkout while the hold is still valid.
-        } finally {
-          setRedirecting(false);
-        }
-      }
-      router.replace(confirmation);
+      // Paid bookings continue to checkout from the confirmation screen, so
+      // the gateway's return (and the Back button) always lands there.
+      router.replace({
+        pathname: '/book/[orgSlug]/confirmation',
+        params: {
+          orgSlug,
+          booking: res.id,
+          ref: res.referenceCode,
+          ...(res.requiresPayment ? { pay: '1' } : {}),
+        },
+      });
     },
     onError: (err) => {
       haptic.warning();
       if (trpcErrorCode(err) === 'CONFLICT') {
         // Someone else took the slot — refresh availability.
-        setSelected(null);
+        sel.clearSlot();
         void slotsQuery.refetch();
       }
     },
   });
 
-  function resetSlot() {
-    setSelected(null);
-    create.reset();
+  const header = (
+    <ScreenHeader
+      back
+      backHref="/book"
+      backLabel="Back"
+      title={branding?.name ?? 'Book an appointment'}
+    />
+  );
+
+  // --- Loading / not found / not taking bookings ------------------------------
+  if (resources.isLoading || locations.isLoading || services.isLoading || brand.isLoading) {
+    return (
+      <Screen header={header}>
+        <SkeletonRows count={4} />
+      </Screen>
+    );
+  }
+  if (trpcErrorCode(brand.error) === 'NOT_FOUND') {
+    return (
+      <Screen header={header}>
+        <EmptyState
+          title="We couldn't find that business"
+          body="Check the booking link they sent you. It looks like udyamflow.com/book/their-name."
+          action={{ label: 'Try another link', onPress: () => router.replace('/book') }}
+        />
+      </Screen>
+    );
+  }
+  const loadError = resources.error ?? locations.error ?? services.error;
+  if (loadError) {
+    return (
+      <Screen header={header}>
+        <ErrorState
+          message={errorMessage(loadError)}
+          onRetry={() => {
+            void resources.refetch();
+            void locations.refetch();
+            void services.refetch();
+          }}
+        />
+      </Screen>
+    );
+  }
+  if ((resources.data ?? []).length === 0) {
+    return (
+      <Screen header={header}>
+        {branding ? (
+          <View className="mb-5">
+            <BrandHeader branding={branding} colors={colors} />
+          </View>
+        ) : null}
+        <EmptyState
+          title="Not taking online bookings yet"
+          body={`${branding?.name ?? 'This business'} hasn't opened online booking. Contact them directly to book.`}
+        />
+      </Screen>
+    );
   }
 
+  const price =
+    membershipId && benefit.data
+      ? null
+      : sel.service && sel.service.priceCents > 0
+        ? formatMoney(sel.service.priceCents, sel.service.currency)
+        : null;
+  const busy = create.isPending;
+  const zone = zoneNote(timezone);
+
   function submit() {
-    if (!effectiveLocationId || !resource || !selected) return;
+    if (!sel.location || !sel.resource || !sel.slot) return;
+    const found = validateContact({ name, phone, email });
+    setErrors(found);
+    if (found.name || found.phone || found.email) {
+      haptic.warning();
+      scrollRef.current?.scrollTo({ y: detailsY.current, animated: true });
+      if (found.name) nameRef.current?.focus();
+      else if (found.phone) phoneRef.current?.focus();
+      else emailRef.current?.focus();
+      return;
+    }
     create.mutate({
       orgSlug,
-      resourceId: resource.id,
-      locationId: effectiveLocationId,
-      serviceId: service?.id,
+      resourceId: sel.resource.id,
+      locationId: sel.location.id,
+      serviceId: sel.service?.id,
       membershipId,
       customerName: name.trim(),
       customerEmail: email.trim() || undefined,
       customerPhone: phone.trim() || undefined,
-      slotStart: selected.start,
+      slotStart: sel.slot.start,
+      source,
     });
   }
 
-  // --- Render ---------------------------------------------------------------
-  if (resources.isLoading || locations.isLoading || services.isLoading) {
-    return (
-      <View className="flex-1 bg-bg items-center justify-center">
-        <Text className="text-sm text-ink-mute">Loading…</Text>
-      </View>
-    );
-  }
-  if (resourceList.length === 0) {
-    return (
-      <View className="flex-1 bg-bg items-center justify-center px-8">
-        <Text className="text-base text-ink text-center">
-          {resources.error
-            ? errorMessage(resources.error)
-            : 'No resources are bookable on this workspace yet.'}
-        </Text>
-        <Pressable
-          onPress={() => router.replace('/book')}
-          className="mt-6 px-5 py-2.5 bg-surface border border-border rounded-md"
-        >
-          <Text className="text-ink font-medium">Try another code</Text>
-        </Pressable>
-      </View>
-    );
-  }
+  const ctaLabel = !sel.slot
+    ? 'Pick a time'
+    : price && paysOnline
+      ? `Continue to pay ${price}`
+      : membershipId && benefit.data
+        ? 'Confirm booking (uses 1 session)'
+        : 'Confirm booking';
 
-  const busy = create.isPending || redirecting;
-  // The business needs a way to reach the customer about their booking.
-  const emailOk = !email.trim() || /^\S+@\S+\.\S+$/.test(email.trim());
-  const hasContact = !!email.trim() || phone.replace(/\D/g, '').length >= 7;
-  const canSubmit =
-    !!selected &&
-    name.trim().length >= 2 &&
-    hasContact &&
-    emailOk &&
-    (!serviceRequired || !!service) &&
-    !busy &&
-    (!membershipId || !!benefit.data);
-  const dayLabel = calendarDateParts(effectiveDate);
+  const footer = (
+    <View className="gap-2">
+      {sel.slot ? (
+        <Text className="text-sm text-ink-mute text-center" accessibilityLiveRegion="polite">
+          {[
+            `${calendarDateLabel(sel.date)}, ${formatTime(sel.slot.start, timezone)}`,
+            sel.service?.name,
+            price && !paysOnline ? `${price}, pay at ${branding?.name ?? 'the visit'}` : price,
+          ]
+            .filter(Boolean)
+            .join(', ')}
+        </Text>
+      ) : null}
+      <Button
+        tone="primary"
+        tenant={colors}
+        label={ctaLabel}
+        busy={busy}
+        busyLabel="Booking…"
+        disabled={!sel.slot || (!!membershipId && !benefit.data)}
+        onPress={submit}
+      />
+    </View>
+  );
 
   return (
-    <ScrollView
-      ref={scrollRef}
-      className="flex-1 bg-bg"
-      contentContainerClassName="px-6 pt-16 pb-16"
-      keyboardShouldPersistTaps="handled"
-      automaticallyAdjustKeyboardInsets
-    >
-      <ResponsiveContent>
-        {branding ? (
-          <BrandHeader branding={branding} colors={colors} />
-        ) : (
-          <Text className="text-xs text-ink-mute uppercase tracking-wider font-mono">
-            /{orgSlug}
-          </Text>
-        )}
-        <Text className="text-3xl font-semibold text-ink mt-4" accessibilityRole="header">
-          {branding?.bookingHeadline?.trim() || 'Pick a slot'}
-        </Text>
-        {branding?.bookingIntro?.trim() ? (
-          <Text className="text-sm text-ink-mute mt-2 leading-relaxed">
-            {branding.bookingIntro.trim()}
-          </Text>
-        ) : null}
+    <Screen header={header} footer={footer} scrollRef={scrollRef}>
+      {branding ? <BrandHeader branding={branding} colors={colors} /> : null}
+      <Text
+        accessibilityRole="header"
+        className="text-2xl font-display font-semibold text-ink mt-4"
+      >
+        {branding?.bookingHeadline?.trim() || 'Book an appointment'}
+      </Text>
+      {branding?.bookingIntro?.trim() ? (
+        <Text className="text-base text-ink-mute mt-1">{branding.bookingIntro.trim()}</Text>
+      ) : null}
 
-        {locationList.length > 1 ? (
-          <>
-            <SectionLabel>Location</SectionLabel>
-            <View className="flex-row flex-wrap gap-2">
-              {locationList.map((l) => (
-                <Chip
-                  key={l.id}
-                  colors={colors}
-                  on={l.id === effectiveLocationId}
-                  label={l.name}
-                  sub={l.address ?? undefined}
-                  onPress={() => {
-                    setLocationId(l.id);
-                    setResourceId(null);
-                    setServiceId(null);
-                    setDate(null);
-                    resetSlot();
-                  }}
-                />
-              ))}
-            </View>
-          </>
-        ) : null}
-
-        <SectionLabel>Who do you want to see?</SectionLabel>
-        {resourcesHere.length === 0 ? (
-          <Text className="text-sm text-ink-mute">No one is bookable at this location yet.</Text>
-        ) : (
-          <View className="flex-row flex-wrap gap-2">
-            {resourcesHere.map((r) => (
+      {(locations.data ?? []).length > 1 ? (
+        <>
+          <SectionLabel>Where</SectionLabel>
+          <ChipGroup label="Where">
+            {(locations.data ?? []).map((l) => (
               <Chip
-                key={r.id}
-                colors={colors}
-                on={r.id === resource?.id}
-                label={r.name}
-                sub={r.title ?? undefined}
+                key={l.id}
+                tenant={colors}
+                selected={l.id === sel.location?.id}
+                label={l.name}
+                sub={l.address}
                 onPress={() => {
-                  setResourceId(r.id);
-                  resetSlot();
+                  sel.pickLocation(l.id);
+                  create.reset();
                 }}
               />
             ))}
-          </View>
-        )}
-
-        {serviceRequired ? (
-          <>
-            <SectionLabel>Service</SectionLabel>
-            <View className="flex-row flex-wrap gap-2">
-              {eligibleServices.map((s) => (
-                <Chip
-                  key={s.id}
-                  colors={colors}
-                  on={s.id === service?.id}
-                  label={`${s.name} · ${s.durationMin}min`}
-                  sub={s.priceCents > 0 ? formatMoney(s.priceCents, s.currency) : undefined}
-                  onPress={() => {
-                    setServiceId(s.id);
-                    resetSlot();
-                  }}
-                />
-              ))}
-            </View>
-          </>
-        ) : null}
-
-        <SectionLabel>Date</SectionLabel>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="-mx-6">
-          <View className="flex-row gap-2 px-6">
-            {days.map((d, i) => {
-              const on = d === effectiveDate;
-              const parts = calendarDateParts(d);
-              return (
-                <Pressable
-                  key={d}
-                  onPress={() => {
-                    setDate(d);
-                    resetSlot();
-                  }}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: on }}
-                  accessibilityLabel={`${i === 0 ? 'Today, ' : ''}${parts.weekday} ${parts.day} ${parts.month}`}
-                  className={`w-14 items-center py-2 border ${on ? '' : 'bg-surface border-border'}`}
-                  style={[{ borderRadius: colors.radius }, on ? selectedStyle(colors) : null]}
-                >
-                  <Text
-                    className={`text-[11px] uppercase font-mono ${on ? '' : 'text-ink-mute'}`}
-                    style={on ? { color: colors.accentFg } : undefined}
-                  >
-                    {i === 0 ? 'Today' : parts.weekday}
-                  </Text>
-                  <Text
-                    className={`text-lg font-semibold ${on ? '' : 'text-ink'}`}
-                    style={on ? { color: colors.accentFg } : undefined}
-                  >
-                    {parts.day}
-                  </Text>
-                  <Text
-                    className={`text-[11px] ${on ? '' : 'text-ink-mute'}`}
-                    style={on ? { color: colors.accentFg } : undefined}
-                  >
-                    {parts.month}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </ScrollView>
-
-        <SectionLabel>
-          {`${dayLabel.weekday} ${dayLabel.day} ${dayLabel.month}`}
-          {slotsTimezone ? ` · ${slotsTimezone}` : ''}
-        </SectionLabel>
-        {serviceRequired && !service ? (
-          <Text className="text-sm text-ink-mute py-3">
-            Choose a service to see available times.
-          </Text>
-        ) : slotsQuery.isLoading ? (
-          <Text className="text-sm text-ink-mute py-3">Loading availability…</Text>
-        ) : slotsQuery.error ? (
-          <Text className="text-sm text-danger py-3">{errorMessage(slotsQuery.error)}</Text>
-        ) : slots.length === 0 ? (
-          <Text className="text-sm text-ink-mute py-3">
-            No free slots on this day. Try another date or person.
-          </Text>
-        ) : (
-          <View className="flex-row flex-wrap gap-2">
-            {slots.map((s) => {
-              const on = selected?.start === s.start;
-              return (
-                <Pressable
-                  key={s.start}
-                  onPress={() => {
-                    haptic.tap();
-                    setSelected(s);
-                    create.reset();
-                    // Bring the details form into view once a time is picked.
-                    setTimeout(
-                      () => scrollRef.current?.scrollTo({ y: detailsY.current, animated: true }),
-                      50,
-                    );
-                  }}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: on }}
-                  accessibilityLabel={`${dayLabel.weekday} ${dayLabel.day} ${dayLabel.month} at ${s.displayTime}`}
-                  className={`px-3 py-2 border ${on ? '' : 'border-border'}`}
-                  style={[{ borderRadius: colors.radius }, on ? selectedStyle(colors) : null]}
-                >
-                  <Text
-                    className={`text-[13px] font-mono ${on ? '' : 'text-ink'}`}
-                    style={on ? { color: colors.accentFg } : undefined}
-                  >
-                    {s.displayTime}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        )}
-
-        {membershipId && (
-          <Text className="text-sm text-ink mt-6">
-            {benefit.data
-              ? `${benefit.data.planName}: ${benefit.data.remaining ?? 'unlimited'} sessions remaining. This booking uses one session.`
-              : 'No paid membership sessions are available.'}
-          </Text>
-        )}
-        <View onLayout={(e) => (detailsY.current = e.nativeEvent.layout.y)}>
-          <SectionLabel>Your details</SectionLabel>
-        </View>
-        <View className="gap-3">
-          <Field
-            label="Name"
-            value={name}
-            onChangeText={setName}
-            placeholder="Full name"
-            autoCapitalize="words"
-            autoComplete="name"
-            textContentType="name"
-          />
-          <Field
-            label="Email"
-            value={email}
-            onChangeText={setEmail}
-            placeholder="you@example.com"
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoComplete="email"
-            keyboardType="email-address"
-            textContentType="emailAddress"
-          />
-          <Field
-            label="Phone"
-            value={phone}
-            onChangeText={setPhone}
-            placeholder="For reminders on WhatsApp / SMS"
-            autoComplete="tel"
-            keyboardType="phone-pad"
-            textContentType="telephoneNumber"
-          />
-        </View>
-
-        <Text className="text-xs text-ink-mute mt-2">
-          {!emailOk
-            ? 'Check the email address.'
-            : 'Add a phone number or an email so the business can reach you about this booking.'}
-        </Text>
-
-        {create.error ? (
-          <Text className="text-[13px] text-danger mt-3">{errorMessage(create.error)}</Text>
-        ) : null}
-
-        <Pressable
-          onPress={submit}
-          disabled={!canSubmit}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: !canSubmit }}
-          className={`mt-6 py-3.5 ${canSubmit ? '' : 'bg-surface-mute'}`}
-          style={[
-            { borderRadius: colors.radius },
-            canSubmit ? { backgroundColor: colors.accent } : null,
-          ]}
-        >
-          <Text
-            className={`text-center font-medium ${canSubmit ? '' : 'text-ink-mute'}`}
-            style={canSubmit ? { color: colors.accentFg } : undefined}
-          >
-            {redirecting
-              ? 'Opening payment…'
-              : create.isPending
-                ? 'Booking…'
-                : selected
-                  ? `Confirm ${selected.displayTime}`
-                  : 'Pick a slot'}
-          </Text>
-        </Pressable>
-
-        <Text className="text-xs text-ink-mute text-center mt-3 leading-relaxed">
-          Your details go to {branding?.name ?? 'the business'} to manage this booking, as described
-          in our{' '}
-          <Text
-            className="underline"
-            accessibilityRole="link"
-            onPress={() => void WebBrowser.openBrowserAsync(LEGAL_URLS.privacy)}
-          >
-            Privacy Policy
-          </Text>
-          .
-        </Text>
-      </ResponsiveContent>
-    </ScrollView>
-  );
-}
-
-function SectionLabel({ children }: { children: ReactNode }) {
-  return (
-    <Text className="text-[11px] uppercase tracking-wider text-ink-mute font-mono mt-6 mb-2">
-      {children}
-    </Text>
-  );
-}
-
-// Selected chip / date / slot: accent background with readable text.
-function selectedStyle(colors: BrandColors) {
-  return { backgroundColor: colors.accent, borderColor: colors.accent };
-}
-
-function Chip({
-  label,
-  sub,
-  on,
-  onPress,
-  colors,
-}: {
-  label: string;
-  sub?: string;
-  on: boolean;
-  onPress: () => void;
-  colors: BrandColors;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityState={{ selected: on }}
-      className={`px-3 py-2 border ${on ? '' : 'border-border'}`}
-      style={[{ borderRadius: colors.radius }, on ? selectedStyle(colors) : null]}
-    >
-      <Text
-        className={`text-[13px] ${on ? 'font-medium' : 'text-ink-mute'}`}
-        style={on ? { color: colors.accentFg } : undefined}
-      >
-        {label}
-      </Text>
-      {sub ? (
-        <Text
-          className={`text-[11px] mt-0.5 ${on ? '' : 'text-ink-soft'}`}
-          style={on ? { color: colors.accentFg, opacity: 0.85 } : undefined}
-        >
-          {sub}
-        </Text>
+          </ChipGroup>
+        </>
       ) : null}
-    </Pressable>
-  );
-}
 
-function Field({ label, ...input }: { label: string } & TextInputProps) {
-  return (
-    <View>
-      <Text className="text-[11px] uppercase tracking-wider text-ink-mute font-mono mb-1">
-        {label}
+      <SectionLabel>Who do you want to see?</SectionLabel>
+      {sel.resourcesHere.length === 0 ? (
+        <Text className="text-sm text-ink-mute">No one takes bookings at this location yet.</Text>
+      ) : (
+        <ChipGroup label="Who do you want to see?">
+          {sel.resourcesHere.map((r) => (
+            <Chip
+              key={r.id}
+              tenant={colors}
+              selected={r.id === sel.resource?.id}
+              label={r.name}
+              sub={r.title}
+              onPress={() => {
+                sel.pickResource(r.id);
+                create.reset();
+              }}
+            />
+          ))}
+        </ChipGroup>
+      )}
+
+      {sel.serviceRequired ? (
+        <>
+          <SectionLabel>What for?</SectionLabel>
+          <ChipGroup label="What for?">
+            {sel.eligibleServices.map((s) => (
+              <Chip
+                key={s.id}
+                tenant={colors}
+                selected={s.id === sel.service?.id}
+                label={s.name}
+                sub={[
+                  formatDuration(s.durationMin),
+                  s.priceCents > 0 ? formatMoney(s.priceCents, s.currency) : null,
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
+                onPress={() => {
+                  sel.pickService(s.id);
+                  create.reset();
+                }}
+              />
+            ))}
+          </ChipGroup>
+        </>
+      ) : null}
+
+      <SectionLabel>{zone ? `When (${zone})` : 'When'}</SectionLabel>
+      {!sel.ready ? (
+        <Text className="text-sm text-ink-mute py-2">
+          Choose what you're booking to see free times.
+        </Text>
+      ) : (
+        <SlotPicker
+          tenant={colors}
+          timezone={timezone}
+          date={sel.date}
+          days={BOOKABLE_DAYS}
+          availability={availability}
+          onVisibleStart={setWindowStart}
+          onDate={(d) => {
+            sel.pickDate(d);
+            create.reset();
+          }}
+          slots={slotsQuery.data?.slots ?? []}
+          loading={slotsQuery.isLoading}
+          error={slotsQuery.error ? errorMessage(slotsQuery.error) : null}
+          onRetry={() => void slotsQuery.refetch()}
+          emptyText="No free times on this day. Try another date or person."
+          selected={sel.slot?.start ?? null}
+          onSelect={(s) => {
+            sel.pickSlot(s);
+            create.reset();
+            // Bring the details form into view once a time is picked.
+            setTimeout(
+              () => scrollRef.current?.scrollTo({ y: detailsY.current, animated: true }),
+              50,
+            );
+          }}
+        />
+      )}
+
+      {membershipId ? (
+        <View className="mt-6">
+          <Notice tone={benefit.data ? 'success' : 'warning'}>
+            {benefit.data
+              ? `${benefit.data.planName}: ${
+                  benefit.data.remaining == null ? 'unlimited' : benefit.data.remaining
+                } sessions left. This booking uses one.`
+              : 'No paid membership sessions are available.'}
+          </Notice>
+        </View>
+      ) : null}
+
+      <View onLayout={(e) => (detailsY.current = e.nativeEvent.layout.y)}>
+        <SectionLabel>Your details</SectionLabel>
+      </View>
+      <View className="gap-4">
+        <TextField
+          ref={nameRef}
+          label="Name"
+          value={name}
+          onChangeText={(v) => {
+            setName(v);
+            if (errors.name) setErrors((e) => ({ ...e, name: undefined }));
+          }}
+          error={errors.name}
+          autoCapitalize="words"
+          autoComplete="name"
+          textContentType="name"
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => phoneRef.current?.focus()}
+        />
+        <TextField
+          ref={phoneRef}
+          label="Phone"
+          value={phone}
+          onChangeText={(v) => {
+            setPhone(v);
+            if (errors.phone) setErrors((e) => ({ ...e, phone: undefined }));
+          }}
+          error={errors.phone}
+          hint="For your confirmation and reminders on WhatsApp or SMS."
+          autoComplete="tel"
+          keyboardType="phone-pad"
+          textContentType="telephoneNumber"
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => emailRef.current?.focus()}
+        />
+        <TextField
+          ref={emailRef}
+          label="Email"
+          value={email}
+          onChangeText={(v) => {
+            setEmail(v);
+            if (errors.email) setErrors((e) => ({ ...e, email: undefined }));
+          }}
+          error={errors.email}
+          hint="A phone number or an email is enough."
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
+          keyboardType="email-address"
+          textContentType="emailAddress"
+          returnKeyType="done"
+          onSubmitEditing={submit}
+        />
+      </View>
+
+      {create.error ? (
+        <View className="mt-4">
+          <Notice tone="danger">{errorMessage(create.error)}</Notice>
+        </View>
+      ) : null}
+
+      <Text className="text-sm text-ink-mute text-center mt-6">
+        Your details go to {branding?.name ?? 'the business'} to manage this booking, as described
+        in our{' '}
+        <Text
+          className="text-ink underline"
+          accessibilityRole="link"
+          onPress={() => void WebBrowser.openBrowserAsync(LEGAL_URLS.privacy)}
+        >
+          Privacy Policy
+        </Text>
+        .
       </Text>
-      <TextInput
-        {...input}
-        className="text-base text-ink bg-surface border border-border rounded-md px-3 py-2"
-      />
-    </View>
+    </Screen>
   );
 }

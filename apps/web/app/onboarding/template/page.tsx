@@ -1,66 +1,79 @@
 'use client';
 
-import { PROFESSIONS, TEMPLATES } from '@udyamflow/tokens';
+import { formatDuration, PROFESSIONS, TEMPLATES } from '@udyamflow/tokens';
+import { cn } from '@udyamflow/ui';
+import { Check } from 'lucide-react';
+import { useRouter } from 'next/navigation';
 import { useOnboarding } from '@/components/onboarding/store';
-import { StepHeading, WizardFooter } from '@/components/onboarding/wizard-shell';
+import { StepForm } from '@/components/onboarding/wizard-shell';
 
 export default function StepTemplate() {
-  const { state, patch } = useOnboarding();
+  const router = useRouter();
+  const { state, patch, markDone } = useOnboarding();
+  const created = !!state.organizationId;
 
   return (
-    <>
-      <div className="flex-1 px-4 sm:px-8 lg:px-20 py-8 sm:py-16 overflow-auto">
-        <StepHeading
-          kicker="02 / Template"
-          title="Pick your starting template"
-          subtitle="Each sets the labels your customers see and a default slot length. You can change it later."
-        />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 max-w-[860px]">
+    <StepForm
+      step="template"
+      title="What do customers book?"
+      subtitle="The template names things the way you do and sets a starting length for bookings. You can switch later."
+      wide
+      onSubmit={() => {
+        markDone('template');
+        router.push('/onboarding/brand');
+      }}
+    >
+      <fieldset disabled={created} className="min-w-0">
+        <legend className="sr-only">Template</legend>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {TEMPLATES.map((t) => {
+            const p = PROFESSIONS[t.id];
             const active = state.templateId === t.id;
             return (
-              <button
+              <label
                 key={t.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => patch({ templateId: t.id })}
-                className="relative text-left bg-surface border rounded-xl p-5 transition-all hover:border-border-strong"
-                style={{
-                  borderColor: active
-                    ? 'var(--color-ink, #1a1815)'
-                    : 'var(--color-border, #e9e7e0)',
-                  boxShadow: active ? '0 0 0 4px rgba(26,24,21,0.06)' : undefined,
-                }}
+                className={cn(
+                  'relative flex cursor-pointer flex-col rounded-[var(--radius-container)] border bg-surface p-4 transition-colors',
+                  'has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-focus',
+                  active
+                    ? 'border-ink ring-1 ring-ink'
+                    : 'border-border-strong hover:bg-surface-mute',
+                )}
               >
-                {active && (
+                <input
+                  type="radio"
+                  name="template"
+                  value={t.id}
+                  checked={active}
+                  onChange={() => patch({ templateId: t.id })}
+                  className="sr-only"
+                />
+                <span className="flex items-start justify-between gap-3">
+                  <span className="font-display text-lg font-semibold text-ink">{t.title}</span>
                   <span
                     aria-hidden
-                    className="absolute top-4 right-4 w-6 h-6 rounded-full bg-ink text-bg grid place-items-center text-xs"
+                    className={cn(
+                      'grid size-6 shrink-0 place-items-center rounded-full border',
+                      active ? 'border-ink bg-ink text-surface' : 'border-border-strong',
+                    )}
                   >
-                    ✓
+                    {active ? <Check className="size-3.5" /> : null}
                   </span>
-                )}
-                <div className="w-9 h-9 rounded-lg bg-surface-mute grid place-items-center text-base text-ink mb-4">
-                  {PROFESSIONS[t.id].icon}
-                </div>
-                <div className="text-base font-medium text-ink mb-1">{t.title}</div>
-                <div className="text-[13px] text-ink-mute leading-relaxed mb-3">{t.tagline}</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {t.features.slice(0, 3).map((f) => (
-                    <span
-                      key={f}
-                      className="text-[11px] px-2 py-0.5 bg-surface-mute text-ink-mute rounded"
-                    >
-                      {f}
-                    </span>
-                  ))}
-                </div>
-              </button>
+                </span>
+                <span className="mt-1 text-sm text-ink-mute">{t.tagline}</span>
+                <span className="mt-4 border-t border-border pt-3 text-sm text-ink-mute">
+                  Customers pick a <span className="text-ink">{p.resourceLabel.toLowerCase()}</span>
+                  , then a{' '}
+                  <span className="font-display font-semibold tabular-nums text-ink">
+                    {formatDuration(p.slotDuration)}
+                  </span>{' '}
+                  {p.slotLabel.toLowerCase()}.
+                </span>
+              </label>
             );
           })}
         </div>
-      </div>
-      <WizardFooter step="template" prevHref="/onboarding/account" nextHref="/onboarding/brand" />
-    </>
+      </fieldset>
+    </StepForm>
   );
 }

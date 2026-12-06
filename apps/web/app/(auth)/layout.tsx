@@ -1,36 +1,51 @@
 import { Logo } from '@udyamflow/ui';
+import { Check } from 'lucide-react';
 import Link from 'next/link';
+import { AuthAside } from '@/components/auth/auth-aside';
 import { CopyrightLine } from '@/components/site-footer';
+
+const FACTS = [
+  'Free for 6 months from the day you create your workspace.',
+  'No passwords. We email you a 6-digit code to sign in.',
+  'Customers book and pay from your link. You see it here.',
+];
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-screen bg-bg grid grid-cols-1 lg:grid-cols-[1fr_520px]">
-      <div className="hidden lg:flex flex-col justify-between p-12 bg-surface border-r border-border">
-        <Link href="/">
+    <div className="grid min-h-dvh bg-bg lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <a href="#main" className="skip-link">
+        Skip to content
+      </a>
+      <aside className="hidden flex-col justify-between gap-10 border-r border-border bg-surface p-10 lg:flex">
+        <Link href="/" aria-label="UdyamFlow home" className="w-fit">
           <Logo />
         </Link>
-        <div className="max-w-[420px]">
-          <div className="text-xs uppercase tracking-wider text-ink-mute mb-3">Customer story</div>
-          <p
-            className="text-[22px] text-ink leading-relaxed"
-            style={{ fontFamily: 'var(--font-fraunces), Georgia, serif' }}
-          >
-            "We replaced three booking tools and a spreadsheet with UdyamFlow. Same evening we were
-            taking patients again."
-          </p>
-          <div className="mt-5 flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-full bg-[#0f766e] text-white grid place-items-center text-[11px] font-semibold">
-              AP
-            </div>
-            <div>
-              <div className="text-[13px] font-medium text-ink">Dr. Anika Patel</div>
-              <div className="text-xs text-ink-mute">Patel Clinic, Mumbai</div>
-            </div>
-          </div>
+        <div>
+          <AuthAside />
+          <ul className="mt-8 max-w-md space-y-3">
+            {FACTS.map((f) => (
+              <li key={f} className="flex gap-3 text-base text-ink">
+                <Check aria-hidden className="mt-1 size-4 shrink-0 text-success" />
+                {f}
+              </li>
+            ))}
+          </ul>
         </div>
-        <CopyrightLine className="text-xs text-ink-soft" />
+        <CopyrightLine className="text-sm text-ink-soft" />
+      </aside>
+      <div className="flex min-w-0 flex-col">
+        <header className="flex h-16 items-center border-b border-border bg-surface px-4 lg:hidden">
+          <Link href="/" aria-label="UdyamFlow home">
+            <Logo />
+          </Link>
+        </header>
+        <main
+          id="main"
+          className="flex flex-1 items-start justify-center px-4 py-10 sm:items-center"
+        >
+          {children}
+        </main>
       </div>
-      <div className="flex items-center justify-center p-8">{children}</div>
     </div>
   );
 }

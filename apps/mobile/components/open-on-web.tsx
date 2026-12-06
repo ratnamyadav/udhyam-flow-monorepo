@@ -1,12 +1,14 @@
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useRef } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import { ResponsiveContent } from '@/components/responsive';
+import { View } from 'react-native';
+import { Screen, ScreenHeader } from '@/components/screen';
+import { Text } from '@/components/text';
+import { Button } from '@/components/ui';
 
 // For links the app doesn't handle natively (e.g. membership sign-up, which
-// needs the payment mandate page): opens the same page in an in-app browser,
-// once, and offers a way back.
+// needs the payment provider's page): opens the same page in an in-app
+// browser, once, and offers a way back.
 export function OpenOnWeb({
   url,
   title,
@@ -27,28 +29,24 @@ export function OpenOnWeb({
   }, [auto, url]);
 
   return (
-    <View className="flex-1 bg-bg px-6 justify-center">
-      <ResponsiveContent variant="form">
-        <Text className="text-2xl font-semibold text-ink" accessibilityRole="header">
-          {title}
-        </Text>
-        <Text className="text-sm text-ink-mute mt-2 leading-relaxed">{body}</Text>
-        <Pressable
-          accessibilityRole="button"
+    <Screen width="form" header={<ScreenHeader back backHref="/" backLabel="Back to the app" />}>
+      <Text accessibilityRole="header" className="text-2xl font-display font-semibold text-ink">
+        {title}
+      </Text>
+      <Text className="text-base text-ink-mute mt-2">{body}</Text>
+      <View className="mt-7 gap-3">
+        <Button
+          tone="primary"
+          icon="external-link"
+          label="Open in browser"
           onPress={() => void WebBrowser.openBrowserAsync(url)}
-          className="bg-ink rounded-md py-3.5 mt-7 active:opacity-90"
-        >
-          <Text className="text-bg text-center font-medium">Open in browser</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
+        />
+        <Button
+          label="Back to the app"
           onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-          className="mt-4 self-center"
-        >
-          <Text className="text-sm text-ink-mute underline">Back to the app</Text>
-        </Pressable>
-      </ResponsiveContent>
-    </View>
+        />
+      </View>
+    </Screen>
   );
 }
 

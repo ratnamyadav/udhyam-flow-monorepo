@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { LEGAL_CONTACT_EMAIL, LegalPage } from '@/components/marketing/legal-page';
 
 export const metadata: Metadata = {
-  title: 'Delete your account — UdyamFlow',
+  title: 'Delete your account',
   description: 'How to delete your UdyamFlow account and what happens to your data.',
 };
 

@@ -6,7 +6,15 @@
 @import "./tokens.css";
 
 @theme {
-  /* Owner-app accent (paid pill, "Now" badge). Tenant accents are applied
-     inline on the public booking screens. */
-  --color-accent: #1D7548;
+  /* Identity fonts, registered by lib/fonts.ts. components/text.tsx picks the
+     per-weight family (Android can't synthesize weights for custom fonts), so
+     prefer <Text className="font-display font-semibold"> over raw families. */
+  --font-sans: Mukta_400Regular;
+  --font-display: AnekLatin_600SemiBold;
+
+  /* Radii from packages/tokens/src/design.ts `radii` (not generated yet):
+     rounded-control for inputs, buttons, chips and slots; rounded-container
+     for cards and sheets. */
+  --radius-control: 8px;
+  --radius-container: 14px;
 }

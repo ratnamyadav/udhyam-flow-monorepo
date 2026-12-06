@@ -1,12 +1,28 @@
 import Feather from '@expo/vector-icons/Feather';
-import { Link, useRouter } from 'expo-router';
+import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
+import { getQueryKey } from '@trpc/react-query';
+import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, SectionList, View } from 'react-native';
 import { ResponsiveContent } from '@/components/responsive';
-import { PaymentPill, SkeletonRows } from '@/components/ui';
-import { formatDay, formatMoney, formatTime, statusLabel } from '@/lib/format';
+import { Screen, ScreenHeader, useListPadding } from '@/components/screen';
+import { Text, TextInput } from '@/components/text';
+import {
+  Button,
+  Card,
+  Chip,
+  EmptyState,
+  ErrorState,
+  IconButton,
+  ListRow,
+  Notice,
+  PaymentPill,
+  SkeletonRows,
+} from '@/components/ui';
+import { bookingStatusLabel, formatDay, formatMoney, formatTime } from '@/lib/format';
 import { haptic } from '@/lib/haptics';
-import { errorMessage, trpc } from '@/lib/trpc';
+import { colors } from '@/lib/theme';
+import { errorMessage, trpc, useRefreshOnFocus } from '@/lib/trpc';
 
 const PAGE_SIZE = 50;
 
@@ -58,223 +74,261 @@ function filtersFor(tab: Tab, now: string) {
 
 export default function BookingsListScreen() {
   const router = useRouter();
+  const utils = trpc.useUtils();
   const [tab, setTab] = useState<Tab>('upcoming');
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
   const [now, setNow] = useState(() => new Date().toISOString());
-  // "Load more" count, reset whenever the tab or search changes.
-  const [paging, setPaging] = useState({ key: '', count: 1 });
+  const [pulling, setPulling] = useState(false);
+  const padding = useListPadding(false);
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 300);
     return () => clearTimeout(t);
   }, [search]);
-  const filterKey = `${tab}|${debounced}`;
-  const pageCount = paging.key === filterKey ? paging.count : 1;
 
-  const filters = useMemo(() => filtersFor(tab, now), [tab, now]);
-  const pages = trpc.useQueries((t) =>
-    Array.from({ length: pageCount }, (_, i) =>
-      t.booking.list({
-        ...filters,
-        search: debounced || undefined,
-        limit: PAGE_SIZE,
-        offset: i * PAGE_SIZE,
-      }),
-    ),
+  const input = useMemo(
+    () => ({ ...filtersFor(tab, now), search: debounced || undefined, limit: PAGE_SIZE }),
+    [tab, now, debounced],
   );
+  // booking.list pages by offset, so this is a plain infinite query under the
+  // tRPC key — `utils.booking.invalidate()` (mutations, push alerts) still
+  // refreshes it. Previous results stay on screen while a new tab, search or
+  // refresh loads, instead of flashing back to a skeleton.
+  const list = useInfiniteQuery({
+    queryKey: getQueryKey(trpc.booking.list, input, 'infinite'),
+    queryFn: ({ pageParam }) => utils.client.booking.list.query({ ...input, offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) =>
+      last.length === PAGE_SIZE ? pages.length * PAGE_SIZE : undefined,
+    placeholderData: keepPreviousData,
+  });
 
-  const bookings = pages.flatMap((p) => p.data ?? []);
-  const shown = bookings;
-  const last = pages[pages.length - 1];
-  const firstLoading = pages[0]?.isLoading ?? true;
-  const loadingMore = pageCount > 1 && !!last?.isLoading;
-  const hasMore = !!last?.data && last.data.length === PAGE_SIZE;
-  const error = pages.find((p) => p.error)?.error;
-  const refreshing = pages.some((p) => p.isRefetching);
+  useRefreshOnFocus(() => list.refetch());
 
-  // Group rows under a day heading, in the booking's own timezone.
-  let lastDay = '';
+  const rows = useMemo(() => list.data?.pages.flat() ?? [], [list.data]);
+  // Day sections, in each booking's own timezone.
+  const sections = useMemo(() => {
+    const out: { title: string; data: typeof rows }[] = [];
+    for (const b of rows) {
+      const day = formatDay(b.slotStart, b.timezone);
+      const last = out[out.length - 1];
+      if (last && last.title === day) last.data.push(b);
+      else out.push({ title: day, data: [b] });
+    }
+    return out;
+  }, [rows]);
 
-  return (
-    <ScrollView
-      className="flex-1 bg-bg"
-      contentContainerClassName="px-6 pt-16 pb-12"
-      keyboardShouldPersistTaps="handled"
-      refreshControl={
-        <RefreshControl
-          refreshing={refreshing}
-          onRefresh={() => {
-            setNow(new Date().toISOString());
-            for (const p of pages) void p.refetch();
-          }}
-        />
-      }
-    >
-      <ResponsiveContent>
-        <View className="flex-row items-end justify-between">
-          <View>
-            <Text className="text-xs text-ink-mute uppercase tracking-wider font-mono">
-              Bookings
-            </Text>
-            <Text className="text-3xl font-semibold text-ink mt-1">
-              {TABS.find((t) => t.key === tab)?.label}
-            </Text>
-          </View>
-          <View className="flex-row gap-2">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Time off and holidays"
+  async function refresh() {
+    setPulling(true);
+    // A new "now" moves the Upcoming / Past boundary to the present.
+    setNow(new Date().toISOString());
+    await list.refetch();
+    setPulling(false);
+  }
+
+  const switching = list.isPlaceholderData && list.isFetching;
+
+  const header = (
+    <ResponsiveContent>
+      <ScreenHeader
+        large
+        title="Bookings"
+        actions={
+          <>
+            <IconButton
+              icon="moon"
+              label="Time off and holidays"
               onPress={() => {
                 haptic.tap();
                 router.push('/bookings/time-off');
               }}
-              className="flex-row items-center gap-1.5 bg-surface border border-border rounded-md px-3 py-2 active:opacity-90"
-            >
-              <Feather name="moon" size={16} color="#1a1815" />
-              <Text className="text-ink font-medium text-sm">Time off</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
+            />
+            <Button
+              tone="primary"
+              size="sm"
+              icon="plus"
+              label="New"
               accessibilityLabel="New booking"
               onPress={() => {
                 haptic.tap();
                 router.push('/bookings/new');
               }}
-              className="flex-row items-center gap-1.5 bg-ink rounded-md px-3 py-2 active:opacity-90"
-            >
-              <Feather name="plus" size={16} color="#fbfaf8" />
-              <Text className="text-bg font-medium text-sm">New</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        <View className="flex-row items-center bg-surface border border-border rounded-md px-3 mt-5">
-          <Feather name="search" size={16} color="#8a857a" />
-          <TextInput
-            value={search}
-            onChangeText={setSearch}
-            placeholder="Search name, phone or email"
-            placeholderTextColor="#8a857a"
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="search"
-            accessibilityLabel="Search bookings"
-            className="flex-1 text-base text-ink py-2.5 px-2"
+            />
+          </>
+        }
+      />
+      <View className="flex-row items-center min-h-12 bg-surface border border-border-strong rounded-control pl-3">
+        <Feather name="search" size={18} color={colors.inkMute} />
+        <TextInput
+          value={search}
+          onChangeText={setSearch}
+          placeholder="Search name, phone or email"
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="search"
+          accessibilityLabel="Search bookings"
+          className="flex-1 text-base text-ink py-2.5 px-2"
+        />
+        {switching ? <ActivityIndicator size="small" color={colors.inkMute} /> : null}
+        {search ? <IconButton icon="x" label="Clear search" onPress={() => setSearch('')} /> : null}
+      </View>
+      <View accessibilityRole="tablist" className="flex-row flex-wrap gap-2 mt-3 mb-2">
+        {TABS.map((t) => (
+          <Chip
+            key={t.key}
+            role="tab"
+            label={t.label}
+            selected={t.key === tab}
+            onPress={() => {
+              haptic.tap();
+              setTab(t.key);
+            }}
           />
-          {search ? (
-            <Pressable accessibilityLabel="Clear search" onPress={() => setSearch('')} hitSlop={8}>
-              <Feather name="x" size={16} color="#8a857a" />
-            </Pressable>
-          ) : null}
+        ))}
+      </View>
+      {list.error && rows.length > 0 ? (
+        <View className="mb-2">
+          <Notice tone="danger">{errorMessage(list.error)}</Notice>
         </View>
+      ) : null}
+    </ResponsiveContent>
+  );
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="-mx-6 mt-3">
-          <View className="flex-row gap-2 px-6" accessibilityRole="tablist">
-            {TABS.map((t) => {
-              const on = t.key === tab;
-              return (
-                <Pressable
-                  key={t.key}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: on }}
-                  onPress={() => {
-                    haptic.tap();
-                    setTab(t.key);
-                  }}
-                  className={`px-3.5 py-2 rounded-full border ${
-                    on ? 'bg-ink border-ink' : 'bg-surface border-border'
-                  }`}
-                >
-                  <Text className={`text-sm ${on ? 'text-bg font-medium' : 'text-ink'}`}>
-                    {t.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </ScrollView>
-
-        <View className="mt-5">
-          {firstLoading ? (
-            <SkeletonRows count={6} />
-          ) : shown.length === 0 ? (
-            <View className="bg-surface border border-border rounded-xl p-6">
-              <Text className="text-sm text-ink">
-                {error
-                  ? errorMessage(error)
-                  : debounced
-                    ? `No bookings match “${debounced}”.`
-                    : EMPTY[tab]}
-              </Text>
-            </View>
-          ) : (
-            shown.map((b) => {
-              const day = formatDay(b.slotStart, b.timezone);
-              const header = day !== lastDay;
-              lastDay = day;
-              return (
-                <View key={b.id}>
-                  {header ? (
-                    <Text className="text-[11px] uppercase tracking-wider text-ink-mute font-mono mt-4 mb-2">
-                      {day}
-                    </Text>
-                  ) : null}
-                  <Link href={`/bookings/${b.id}`} asChild>
-                    <Pressable
-                      accessibilityRole="button"
-                      className="px-4 py-3 mb-2 flex-row items-center gap-3 bg-surface border border-border rounded-xl active:opacity-90"
-                    >
-                      <Text className="text-sm font-mono text-ink w-12">
-                        {formatTime(b.slotStart, b.timezone)}
-                      </Text>
-                      <View className="flex-1">
-                        <Text className="text-sm font-medium text-ink" numberOfLines={1}>
-                          {b.customerName}
-                        </Text>
-                        <Text className="text-xs text-ink-mute" numberOfLines={1}>
-                          {[b.serviceSnapshot?.name, statusLabel(b.status)]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </Text>
-                      </View>
-                      {b.amountCents ? (
-                        <PaymentPill
-                          status={b.paymentStatus}
-                          amount={formatMoney(b.amountCents, b.currency)}
-                        />
-                      ) : null}
-                    </Pressable>
-                  </Link>
-                </View>
-              );
-            })
-          )}
-        </View>
-
-        {error && shown.length > 0 ? (
-          <Text className="text-sm text-danger mt-3">{errorMessage(error)}</Text>
-        ) : null}
-
-        {hasMore || loadingMore ? (
-          <Pressable
-            onPress={() => setPaging({ key: filterKey, count: pageCount + 1 })}
-            disabled={loadingMore}
-            className="mt-4 bg-surface border border-border rounded-md py-3 active:opacity-90"
-          >
-            <Text className="text-ink text-center font-medium">
-              {loadingMore ? 'Loading…' : 'Load more'}
+  return (
+    <Screen scroll={false}>
+      <SectionList
+        sections={sections}
+        keyExtractor={(b) => b.id}
+        contentContainerStyle={padding}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        stickySectionHeadersEnabled={false}
+        ListHeaderComponent={header}
+        refreshControl={
+          <RefreshControl
+            refreshing={pulling}
+            onRefresh={() => void refresh()}
+            tintColor={colors.ink}
+            colors={[colors.ink]}
+          />
+        }
+        onEndReachedThreshold={0.5}
+        onEndReached={() => {
+          if (list.hasNextPage && !list.isFetchingNextPage && !list.error) {
+            void list.fetchNextPage();
+          }
+        }}
+        renderSectionHeader={({ section }) => (
+          <ResponsiveContent>
+            <Text
+              accessibilityRole="header"
+              className="text-sm font-semibold text-ink-mute mt-4 mb-2"
+            >
+              {section.title}
             </Text>
-          </Pressable>
-        ) : null}
-      </ResponsiveContent>
-    </ScrollView>
+          </ResponsiveContent>
+        )}
+        renderItem={({ item: b }) => (
+          <ResponsiveContent>
+            <View className="mb-2">
+              <Card padded={false}>
+                <ListRow
+                  left={
+                    <Text className="text-base font-display font-semibold text-ink w-20">
+                      {formatTime(b.slotStart, b.timezone)}
+                    </Text>
+                  }
+                  title={b.customerName}
+                  subtitle={
+                    [
+                      b.serviceSnapshot?.name,
+                      b.status === 'confirmed' ? null : bookingStatusLabel(b.status),
+                    ]
+                      .filter(Boolean)
+                      .join(', ') || null
+                  }
+                  right={
+                    b.amountCents ? (
+                      <PaymentPill
+                        status={b.paymentStatus}
+                        amount={formatMoney(b.amountCents, b.currency)}
+                      />
+                    ) : null
+                  }
+                  accessibilityLabel={[
+                    formatTime(b.slotStart, b.timezone),
+                    b.customerName,
+                    b.serviceSnapshot?.name,
+                    bookingStatusLabel(b.status),
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
+                  onPress={() => router.push(`/bookings/${b.id}`)}
+                />
+              </Card>
+            </View>
+          </ResponsiveContent>
+        )}
+        ListEmptyComponent={
+          <ResponsiveContent>
+            <View className="mt-3">
+              {list.isLoading ? (
+                <SkeletonRows count={6} />
+              ) : list.error ? (
+                <ErrorState
+                  message={errorMessage(list.error)}
+                  onRetry={() => void list.refetch()}
+                  retrying={list.isFetching}
+                />
+              ) : debounced ? (
+                <EmptyState
+                  title={`No bookings match “${debounced}”`}
+                  body="Check the spelling, or search by phone number."
+                />
+              ) : (
+                <EmptyState
+                  title={EMPTY[tab].title}
+                  body={EMPTY[tab].body}
+                  action={
+                    tab === 'upcoming'
+                      ? {
+                          label: 'New booking',
+                          icon: 'plus',
+                          onPress: () => router.push('/bookings/new'),
+                        }
+                      : undefined
+                  }
+                />
+              )}
+            </View>
+          </ResponsiveContent>
+        }
+        ListFooterComponent={
+          list.isFetchingNextPage ? (
+            <View className="py-4" accessibilityLabel="Loading more bookings">
+              <ActivityIndicator color={colors.ink} />
+            </View>
+          ) : list.hasNextPage && list.error ? (
+            <ResponsiveContent>
+              <Button label="Load more" onPress={() => void list.fetchNextPage()} />
+            </ResponsiveContent>
+          ) : null
+        }
+      />
+    </Screen>
   );
 }
 
-const EMPTY: Record<Tab, string> = {
-  upcoming: 'Nothing coming up. Share your booking link from the Dashboard to fill your diary.',
-  past: 'No past bookings yet.',
-  due: 'Nobody owes you anything. 🎉',
-  cancelled: 'No cancelled bookings.',
+const EMPTY: Record<Tab, { title: string; body: string }> = {
+  upcoming: {
+    title: 'Nothing coming up',
+    body: 'Share your booking link from Today to fill your diary, or add a booking yourself.',
+  },
+  past: { title: 'No past bookings yet', body: 'Finished appointments show up here.' },
+  due: { title: 'Nobody owes you anything', body: 'Unpaid bookings with a price show up here.' },
+  cancelled: {
+    title: 'No cancelled bookings',
+    body: 'Cancelled bookings and expired holds show up here.',
+  },
 };

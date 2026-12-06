@@ -2,101 +2,80 @@
 
 import { env } from '@udyamflow/env/next';
 import { PROFESSIONS } from '@udyamflow/tokens';
+import { buttonVariants, CopyField } from '@udyamflow/ui';
+import { ExternalLink } from 'lucide-react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useRef } from 'react';
 import { useOnboarding } from '@/components/onboarding/store';
-import { StepHeading, WizardFooter } from '@/components/onboarding/wizard-shell';
+import { StepGuard } from '@/components/onboarding/wizard-shell';
 
 function bookingUrl(slug: string) {
   const base = (env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com').replace(/\/+$/, '');
-  return `${base.replace(/^https?:\/\//, '')}/book/${slug}`;
+  return `${base}/book/${slug}`;
 }
 
 export default function StepReady() {
-  const router = useRouter();
-  const { state, hydrated, reset } = useOnboarding();
-  const slug = state.slug || 'your-workspace';
-  const created = !!state.organizationId;
-
-  const leaving = useRef(false);
-  const finish = useCallback(() => {
-    leaving.current = true;
-    reset();
-  }, [reset]);
-
-  // Nothing has been created yet — send the user back to finish the wizard.
-  useEffect(() => {
-    if (hydrated && !created && !leaving.current) router.replace('/onboarding/locations');
-  }, [hydrated, created, router]);
-
-  // The wizard draft is cleared when the user leaves via one of the links
+  const { state, discard } = useOnboarding();
+  // The saved draft is dropped when the owner leaves via one of the links
   // below (an explicit action), not on unmount — StrictMode's mount/unmount
-  // double-invoke would otherwise wipe the state while this page is showing.
-  if (!hydrated || !created) {
-    return (
-      <div className="flex-1 px-4 sm:px-8 lg:px-20 py-8 sm:py-16 text-[13px] text-ink-mute">
-        Loading…
-      </div>
-    );
-  }
+  // double-invoke would otherwise wipe it while this page is showing. The
+  // on-screen state stays, so the step guard doesn't bounce mid-navigation.
+  const finish = discard;
 
-  const role = PROFESSIONS[state.templateId].resourceLabel.toLowerCase();
-  // The new workspace has nobody to book yet, so that comes first.
-  const cards = [
-    {
-      title: `Add your first ${role}`,
-      body: `Customers pick a ${role} and a time. Add one and your booking page can take bookings.`,
-      cta: `Add a ${role}`,
-      href: '/settings/resources',
-    },
-    {
-      title: 'Your booking page',
-      body: `Share ${bookingUrl(slug)} with your customers.`,
-      cta: 'Open booking page',
-      href: `/book/${slug}`,
-      newTab: true,
-    },
-    {
-      title: 'Brand settings',
-      body: 'Tweak logo, colors, fonts, and layout density anytime.',
-      cta: 'Open settings',
-      href: '/settings/branding',
-    },
-  ];
+  const profession = PROFESSIONS[state.templateId];
+  const role = profession.resourceLabel.toLowerCase();
+  const url = bookingUrl(state.slug);
 
   return (
-    <>
-      <div className="flex-1 px-4 sm:px-8 lg:px-20 py-8 sm:py-16 overflow-auto">
-        <StepHeading
-          kicker="05 / Ready"
-          title="Your workspace is ready."
-          subtitle="We've created your workspace, applied your brand, and saved your locations. One more step before customers can book:"
-        />
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-[860px]">
-          {cards.map((c) => (
-            <Link
-              key={c.title}
-              href={c.href}
-              onClick={c.newTab ? undefined : finish}
-              target={c.newTab ? '_blank' : undefined}
-              rel={c.newTab ? 'noopener noreferrer' : undefined}
-              className="bg-surface border border-border rounded-xl p-5 hover:border-border-strong transition-colors block"
-            >
-              <div className="text-sm font-medium text-ink mb-1">{c.title}</div>
-              <div className="text-[13px] text-ink-mute leading-relaxed mb-4">{c.body}</div>
-              <div className="text-[13px] text-ink font-medium underline underline-offset-4">
-                {c.cta}
-              </div>
-            </Link>
-          ))}
+    <StepGuard step="ready">
+      <div className="max-w-2xl flex-1 px-4 py-8 sm:px-10 sm:py-12">
+        <p className="text-sm text-ink-soft">Step 5 of 5</p>
+        <h1 className="mt-1 font-display text-2xl font-bold leading-tight text-ink [font-stretch:112%] sm:text-3xl">
+          {state.business ? `${state.business} is set up` : 'Your workspace is set up'}
+        </h1>
+        <p className="mt-3 max-w-[60ch] text-base text-ink-mute">
+          One thing before customers can book: add the {profession.resourcePlural.toLowerCase()}{' '}
+          they choose from, with their working hours. Then add the services you offer.
+        </p>
+
+        <div className="mt-8 flex flex-wrap gap-3">
+          <Link
+            href="/settings/resources"
+            onClick={finish}
+            className={buttonVariants({ size: 'lg' })}
+          >
+            Add your first {role}
+          </Link>
+          <Link
+            href="/dashboard"
+            onClick={finish}
+            className={buttonVariants({ variant: 'ghost', size: 'lg' })}
+          >
+            Go to dashboard
+          </Link>
         </div>
-        <div className="mt-10 inline-flex items-center gap-2 text-xs text-ink-mute px-3 py-1.5 border border-border rounded-full bg-surface font-mono">
-          <span className="w-1.5 h-1.5 rounded-full bg-success" />
-          Free for 6 months · No card on file
-        </div>
+
+        <section className="mt-12 border-t border-border pt-8">
+          <h2 className="font-display text-lg font-semibold text-ink">Your booking link</h2>
+          <p className="mt-1 text-sm text-ink-mute">
+            Share it on WhatsApp, Instagram and your Google listing once your first {role} is added.
+          </p>
+          <CopyField value={url} label="Your booking link" className="mt-3 max-w-lg" />
+          <a
+            href={`/book/${state.slug}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`${buttonVariants({ variant: 'link' })} mt-3`}
+          >
+            Open your booking page
+            <ExternalLink aria-hidden />
+            <span className="sr-only">(opens in a new tab)</span>
+          </a>
+        </section>
+
+        <p className="mt-10 text-sm text-ink-soft">
+          Free for 6 months from today. No card on file.
+        </p>
       </div>
-      <WizardFooter step="ready" onFinish={finish} />
-    </>
+    </StepGuard>
   );
 }

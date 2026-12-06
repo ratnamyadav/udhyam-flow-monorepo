@@ -1,16 +1,19 @@
-import { PROFESSIONS, type ProfessionId } from '@udyamflow/tokens';
+import { ACCENT_PRESETS, PROFESSIONS, type ProfessionId } from '@udyamflow/tokens';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, BackHandler, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BackHandler, type TextInput as RNTextInput, View } from 'react-native';
 import { BookingPreview } from '@/components/booking-preview';
+import { useToast } from '@/components/feedback';
 import { SetupShell } from '@/components/setup-shell';
-import { Chip, Field } from '@/components/ui';
+import { Text } from '@/components/text';
+import { Chip, ChipGroup, LoadingScreen, TextField } from '@/components/ui';
 import { useSession } from '@/lib/auth';
 import { haptic } from '@/lib/haptics';
 import { useSetup } from '@/lib/setup';
 import { errorMessage, trpc } from '@/lib/trpc';
 
 const DURATIONS = [15, 30, 45, 60, 90];
+const DEFAULT_ACCENT = ACCENT_PRESETS[0];
 
 // First team member + first service, so the booking page has something to
 // book. Runs as the last setup step, and on its own from the dashboard
@@ -22,6 +25,8 @@ export default function SetupTeam() {
   const standalone = from === 'dashboard';
   const { state, patch } = useSetup();
   const { data: session } = useSession();
+  const toast = useToast();
+  const titleRef = useRef<RNTextInput>(null);
 
   const settings = trpc.tenant.getSettings.useQuery(undefined, { enabled: standalone });
   const membership = trpc.auth.activeMembership.useQuery(undefined, { enabled: standalone });
@@ -97,6 +102,7 @@ export default function SetupTeam() {
         resourceIds: [resourceId],
       });
       haptic.success();
+      if (standalone) toast.success(`${name.trim()} can take bookings now`);
       await utils.invalidate();
       leave();
     } catch (err) {
@@ -106,11 +112,7 @@ export default function SetupTeam() {
   }
 
   if (standalone && (settings.isLoading || locations.isLoading)) {
-    return (
-      <View className="flex-1 bg-bg items-center justify-center">
-        <ActivityIndicator color="#1a1815" />
-      </View>
-    );
+    return <LoadingScreen />;
   }
 
   const s = settings.data;
@@ -119,9 +121,11 @@ export default function SetupTeam() {
       business={standalone ? (membership.data?.organizationName ?? '') : state.business}
       slug={standalone ? (membership.data?.organizationSlug ?? '') : state.slug}
       logoText={standalone ? (s?.logoText ?? '') : state.logoText}
-      accent={standalone ? (s?.accent ?? '#0f766e') : state.accent}
-      accentSoft={standalone ? (s?.accentSoft ?? '#ccfbf1') : state.accentSoft}
-      accentInk={standalone ? (s?.accentInk ?? '#134e4a') : state.accentInk}
+      accent={standalone ? (s?.accent ?? DEFAULT_ACCENT?.accent ?? '') : state.accent}
+      accentSoft={
+        standalone ? (s?.accentSoft ?? DEFAULT_ACCENT?.accentSoft ?? '') : state.accentSoft
+      }
+      accentInk={standalone ? (s?.accentInk ?? DEFAULT_ACCENT?.accentInk ?? '') : state.accentInk}
       templateId={templateId}
       locationName={location?.name}
       resourceName={name}
@@ -140,10 +144,10 @@ export default function SetupTeam() {
       secondary={{ label: standalone ? 'Cancel' : 'Skip for now', disabled: busy, onPress: leave }}
     >
       <View className="gap-6">
-        <View accessibilityRole="radiogroup" className="flex-row gap-2">
+        <ChipGroup label={`Who is the ${role}?`}>
           <Chip
             label="It's me"
-            on={itsMe}
+            selected={itsMe}
             onPress={() => {
               setItsMe(true);
               setName(session?.user.name ?? '');
@@ -151,24 +155,29 @@ export default function SetupTeam() {
           />
           <Chip
             label="Someone else"
-            on={!itsMe}
+            selected={!itsMe}
             onPress={() => {
               setItsMe(false);
               setName('');
             }}
           />
-        </View>
+        </ChipGroup>
 
-        <Field
+        <TextField
           label="Name"
           value={name}
           onChangeText={setName}
           placeholder={profession.sampleResources[0]?.name}
           autoCapitalize="words"
           maxLength={120}
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => titleRef.current?.focus()}
         />
-        <Field
-          label="Title (optional)"
+        <TextField
+          ref={titleRef}
+          label="Title"
+          optional
           value={title}
           onChangeText={setTitle}
           placeholder={profession.sampleResources[0]?.title}
@@ -177,10 +186,10 @@ export default function SetupTeam() {
         />
 
         <View className="border-t border-border pt-6 gap-6">
-          <Field
+          <TextField
             label="What customers book"
             value={serviceName}
-            onChangeText={(text) => {
+            onChangeText={(text: string) => {
               setServiceEdited(true);
               setServiceName(text);
             }}
@@ -188,36 +197,32 @@ export default function SetupTeam() {
             maxLength={120}
           />
           <View>
-            <Text className="text-[11px] uppercase tracking-wider text-ink-mute font-mono mb-2">
-              Length
-            </Text>
-            <View accessibilityRole="radiogroup" className="flex-row flex-wrap gap-2">
+            <Text className="text-sm font-medium text-ink mb-1.5">Length</Text>
+            <ChipGroup label="Length">
               {[...new Set([...DURATIONS, profession.slotDuration])]
                 .sort((a, z) => a - z)
                 .map((min) => (
                   <Chip
                     key={min}
                     label={`${min} min`}
-                    on={duration === min}
+                    selected={duration === min}
                     onPress={() => {
                       setServiceEdited(true);
                       setDuration(min);
                     }}
                   />
                 ))}
-            </View>
+            </ChipGroup>
           </View>
-          <Field
-            label={`Price in ${currency} (optional)`}
+          <TextField
+            label={`Price in ${currency}`}
+            optional
             value={price}
             onChangeText={setPrice}
             placeholder="0"
             keyboardType="decimal-pad"
-            hint={
-              priceInvalid
-                ? 'Enter a number, like 500.'
-                : 'Leave empty if customers pay at the visit or it’s free.'
-            }
+            error={priceInvalid ? 'Enter a number, like 500.' : null}
+            hint="Leave empty if customers pay at the visit or it’s free."
           />
         </View>
       </View>

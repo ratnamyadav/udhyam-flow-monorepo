@@ -3,19 +3,23 @@ import {
   syncSubscriptionFromCashfree,
 } from '@udyamflow/api/memberships';
 import { db, schema } from '@udyamflow/db';
-import { and, eq } from 'drizzle-orm';
+import { formatDate, formatMoney } from '@udyamflow/tokens';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import { notFound } from 'next/navigation';
-import { formatCadence, formatMoney } from '@/components/memberships/format';
+import { formatCadence } from '@/components/memberships/format';
 import { loadPublicTenant, NoticeCard, PublicShell } from '@/components/memberships/public-shell';
+import { AutoRefresh } from '@/components/public/auto-refresh';
+import { firstName as firstNameOf } from '@/lib/booking-copy';
+import { requestLocale } from '@/lib/request-locale';
 
-// Cashfree sends the customer here after the mandate step. The webhook
-// usually hasn't landed yet, so while the mandate is still settling we ask
-// Cashfree directly (throttled via synced_at) and refresh a few times.
+// Cashfree sends the customer here after they approve automatic payments.
+// The webhook usually hasn't landed yet, so while approval is still settling
+// we ask Cashfree directly (throttled via synced_at) and the page re-checks
+// itself for about a minute, visibly, with a "Check again".
 
-export const metadata = { robots: { index: false } };
+export const metadata = { title: 'Your membership', robots: { index: false } };
 
 const SYNC_THROTTLE_MS = 10_000;
-const MAX_REFRESHES = 12; // ~1 minute of 5s refreshes
 
 async function loadRow(orgId: string, subId: string) {
   const [found] = await db
@@ -48,23 +52,22 @@ export default async function MembershipReturnPage({
   searchParams,
 }: {
   params: Promise<{ orgSlug: string }>;
-  searchParams: Promise<{ sub?: string; n?: string }>;
+  searchParams: Promise<{ sub?: string }>;
 }) {
   const { orgSlug } = await params;
-  const { sub, n } = await searchParams;
+  const { sub } = await searchParams;
   const tenant = await loadPublicTenant(orgSlug);
   if (!tenant) notFound();
-  const { org, theme } = tenant;
+  const { org, theme, density } = tenant;
   const membershipsHref = `/book/${orgSlug}/memberships`;
 
   let found = sub ? await loadRow(org.id, sub) : null;
   if (!found) {
     return (
-      <PublicShell theme={theme} orgSlug={orgSlug}>
+      <PublicShell theme={theme} density={density} width="sm">
         <NoticeCard
-          theme={theme}
           title="Membership not found"
-          body="The reference in this link doesn't match a membership sign-up."
+          body="This link doesn’t match a membership sign-up."
           href={membershipsHref}
           cta="See memberships"
         />
@@ -85,86 +88,89 @@ export default async function MembershipReturnPage({
   }
 
   const { sub: row } = found;
-  const price = `${formatMoney(found.amountCents, found.currency)} ${formatCadence(found.interval, found.intervalCount)}`;
-  const firstName = found.customerName.split(' ')[0];
-  const attempt = Number(n) || 0;
+  const [loc] = await db
+    .select({ timezone: schema.location.timezone })
+    .from(schema.location)
+    .where(and(eq(schema.location.organizationId, org.id), isNull(schema.location.archivedAt)))
+    .orderBy(asc(schema.location.createdAt))
+    .limit(1);
+  const locale = await requestLocale(found.currency);
+  const price = `${formatMoney(found.amountCents, found.currency, { locale })} ${formatCadence(found.interval, found.intervalCount)}`;
+  const firstName = firstNameOf(found.customerName);
+  const hi = firstName ? `, ${firstName}` : '';
   const stillSettling = row.status === 'initialized' || row.status === 'pending_approval';
-  const refreshUrl =
-    stillSettling && attempt < MAX_REFRESHES
-      ? `/book/${orgSlug}/memberships/return?sub=${encodeURIComponent(row.id)}&n=${attempt + 1}`
-      : undefined;
-  const nextCharge = row.nextChargeAt?.toLocaleDateString('en-IN', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'Asia/Kolkata',
-  });
+  const nextCharge = row.nextChargeAt
+    ? formatDate(row.nextChargeAt, loc?.timezone ?? 'Asia/Kolkata', { locale, year: 'always' })
+    : null;
+  const bookHref = `/book/${orgSlug}`;
+  const checking = stillSettling ? (
+    <AutoRefresh
+      checkingLabel="Checking with your bank…"
+      stoppedLabel="Still waiting for your bank. This page updates when you check again."
+    />
+  ) : null;
 
   let card: React.ReactNode;
   switch (row.status) {
     case 'active':
       card = (
         <NoticeCard
-          theme={theme}
-          title={`You're a member, ${firstName}.`}
+          title={`You’re a member${hi}.`}
           body={
             <>
               <strong className="text-ink">{found.planName}</strong> is active at {price}.{' '}
-              {nextCharge ? `Your next payment is on ${nextCharge}.` : ''} Your bank will debit it
-              automatically — you'll get a notice before each debit. Sessions become available after
-              a successful payment. Keep your membership booking link private.
+              {nextCharge ? `Your next payment is on ${nextCharge}. ` : ''}It’s paid automatically,
+              and your bank tells you before each payment. Sessions open up after each successful
+              payment. Keep your membership booking link to yourself.
             </>
           }
-          href={`/book/${orgSlug}?membership=${encodeURIComponent(row.id)}`}
-          cta="Use membership sessions"
+          href={`${bookHref}?membership=${encodeURIComponent(row.id)}`}
+          cta="Book with your membership"
         />
       );
       break;
     case 'pending_approval':
       card = (
         <NoticeCard
-          theme={theme}
-          title="Mandate submitted"
+          title="Waiting for your bank"
           body={
             <>
-              Thanks, {firstName}. Your bank is confirming the mandate for{' '}
-              <strong className="text-ink">{found.planName}</strong> ({price}). UPI Autopay usually
-              confirms in minutes; net-banking (eNACH) mandates can take 1–2 working days. We'll
-              activate your membership automatically.
+              Thanks{hi}. Your bank is confirming automatic payments for{' '}
+              <strong className="text-ink">{found.planName}</strong> ({price}). UPI usually confirms
+              in minutes; net banking can take 1–2 working days. Your membership starts on its own
+              once it’s confirmed.
             </>
           }
-          href={`/book/${orgSlug}`}
+          href={bookHref}
           cta="Back to booking"
-        />
+        >
+          {checking}
+        </NoticeCard>
       );
       break;
     case 'initialized':
       card = (
         <NoticeCard
-          theme={theme}
-          title={refreshUrl ? 'Checking your approval…' : 'Mandate not approved yet'}
-          body={
-            refreshUrl
-              ? 'This usually takes a few seconds. This page refreshes on its own.'
-              : "We haven't received an approval for this membership. If you closed the Cashfree window, you can pick up where you left off."
-          }
+          title="Automatic payments not approved yet"
+          body="If you closed the approval page before finishing, you can pick up where you left off."
           href={
-            refreshUrl || !row.cashfreeSessionId
-              ? undefined
-              : `/book/${orgSlug}/memberships/authorize?sub=${encodeURIComponent(row.id)}`
+            row.cashfreeSessionId
+              ? `/book/${orgSlug}/memberships/authorize?sub=${encodeURIComponent(row.id)}`
+              : undefined
           }
-          cta="Approve mandate"
-        />
+          cta="Approve automatic payments"
+        >
+          {checking}
+        </NoticeCard>
       );
       break;
     case 'paused':
     case 'on_hold':
       card = (
         <NoticeCard
-          theme={theme}
-          title={`Membership ${row.status === 'paused' ? 'paused' : 'on hold'}`}
-          body={`Your ${found.planName} membership isn't collecting payments right now. Contact ${theme.name} if this is unexpected.`}
-          href={`/book/${orgSlug}`}
+          title={row.status === 'paused' ? 'Membership paused' : 'Membership on hold'}
+          body={`Your ${found.planName} membership isn’t taking payments right now. Contact ${theme.name} if that’s unexpected.`}
+          href={bookHref}
           cta="Back to booking"
         />
       );
@@ -172,12 +178,11 @@ export default async function MembershipReturnPage({
     default:
       card = (
         <NoticeCard
-          theme={theme}
           title="Membership not active"
           body={
             row.status === 'failed'
-              ? "We couldn't start the sign-up with the payment provider. No money was taken — please try again."
-              : `This ${found.planName} membership is ${row.status}. No further payments will be taken.`
+              ? 'Sign-up didn’t start with the payment provider. No money was taken. Try again.'
+              : `This ${found.planName} membership has ended. No more payments will be taken.`
           }
           href={membershipsHref}
           cta="See memberships"
@@ -186,7 +191,7 @@ export default async function MembershipReturnPage({
   }
 
   return (
-    <PublicShell theme={theme} orgSlug={orgSlug} refreshUrl={refreshUrl}>
+    <PublicShell theme={theme} density={density} width="sm">
       {card}
     </PublicShell>
   );

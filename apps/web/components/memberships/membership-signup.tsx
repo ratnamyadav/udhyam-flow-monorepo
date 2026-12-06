@@ -1,10 +1,13 @@
 'use client';
 
-import type { TenantTheme } from '@udyamflow/tokens';
-import { Input, Label } from '@udyamflow/ui';
-import { useState } from 'react';
+import { formatMoney, type TenantTheme } from '@udyamflow/tokens';
+import { Button, Field, FormError, Input } from '@udyamflow/ui';
+import { useRef, useState } from 'react';
+import { RadioCard, RadioGroup } from '@/components/booking/radio';
+import { errorMessage } from '@/lib/errors';
+import { phoneDigits } from '@/lib/phone';
 import { trpc } from '@/lib/trpc/react';
-import { formatCadence, formatMoney } from './format';
+import { formatCadence } from './format';
 
 type PublicPlan = {
   id: string;
@@ -17,36 +20,61 @@ type PublicPlan = {
   sessionsPerCycle: number | null;
 };
 
+type Errors = Partial<Record<'name' | 'email' | 'phone', string>>;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export function MembershipSignup({
   orgSlug,
-  theme,
   plans,
+  locale,
 }: {
   orgSlug: string;
-  theme: TenantTheme;
+  /** Kept for existing callers; colours come from the page's CSS variables. */
+  theme?: TenantTheme;
   plans: PublicPlan[];
+  locale?: string;
 }) {
   const [planId, setPlanId] = useState(plans[0]?.id ?? '');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [errors, setErrors] = useState<Errors>({});
   const [error, setError] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const refs = {
+    name: useRef<HTMLInputElement>(null),
+    email: useRef<HTMLInputElement>(null),
+    phone: useRef<HTMLInputElement>(null),
+  };
   const subscribe = trpc.membership.subscribe.useMutation();
   const plan = plans.find((p) => p.id === planId) ?? null;
   const payable = plan?.currency.toUpperCase() === 'INR';
+  const price = (p: PublicPlan) =>
+    `${formatMoney(p.amountCents, p.currency, { locale })} ${formatCadence(p.interval, p.intervalCount)}`;
 
-  const canSubmit =
-    !!plan &&
-    payable &&
-    name.trim().length >= 2 &&
-    email.includes('@') &&
-    phone.replace(/\D/g, '').length >= 10 &&
-    !subscribe.isPending;
+  function validate(): Errors {
+    const e: Errors = {};
+    if (name.trim().length < 2) e.name = 'Enter your name.';
+    if (!EMAIL_RE.test(email.trim())) e.email = 'Enter your email, like name@example.com.';
+    if (phoneDigits(phone) < 10) e.phone = 'Enter your 10-digit mobile number.';
+    return e;
+  }
 
-  async function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!plan) return;
+  async function onSubmit(ev: React.FormEvent) {
+    ev.preventDefault();
     setError(null);
+    const e = validate();
+    setErrors(e);
+    const first = (['name', 'email', 'phone'] as const).find((k) => e[k]);
+    if (first) {
+      refs[first].current?.focus();
+      return;
+    }
+    if (!plan) return;
+    if (!payable) {
+      setError(`${plan.name} can’t be bought online. Ask the business how to join.`);
+      return;
+    }
     try {
       const res = await subscribe.mutateAsync({
         orgSlug,
@@ -55,89 +83,83 @@ export function MembershipSignup({
         email: email.trim(),
         phone: phone.trim(),
       });
+      setLeaving(true);
       window.location.href = res.authorizationUrl;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
+      setError(errorMessage(err, 'Sign-up didn’t go through. Try again.'));
     }
   }
 
   return (
-    <div className="grid gap-8 md:grid-cols-[1fr_360px]">
-      <div className="grid gap-3 sm:grid-cols-2 content-start">
-        {plans.map((p) => {
-          const selected = p.id === planId;
-          return (
-            <button
+    <div className="grid gap-8 md:grid-cols-[minmax(0,1fr)_360px]">
+      <section aria-labelledby="plans-title" className="min-w-0">
+        <h2 id="plans-title" className="mb-2 text-base font-semibold text-ink">
+          Choose a plan
+        </h2>
+        <RadioGroup labelledBy="plans-title" className="grid content-start gap-3 sm:grid-cols-2">
+          {plans.map((p) => (
+            <RadioCard
               key={p.id}
-              type="button"
-              onClick={() => setPlanId(p.id)}
-              aria-pressed={selected}
-              className="text-left p-5 border transition-colors"
-              style={{
-                borderRadius: theme.radius,
-                borderColor: selected ? theme.accent : 'var(--color-border)',
-                background: selected ? `${theme.accent}10` : 'var(--color-surface)',
-              }}
+              checked={p.id === planId}
+              tabbable={p.id === planId}
+              onSelect={() => setPlanId(p.id)}
+              className="items-start"
             >
-              <div className="text-[15px] font-medium text-ink">{p.name}</div>
-              <div className="mt-2 flex items-baseline gap-1.5">
-                <span
-                  className="text-[24px] font-semibold text-ink tabular-nums"
-                  style={{ fontFamily: theme.fontDisplay }}
-                >
-                  {formatMoney(p.amountCents, p.currency)}
-                </span>
-                <span className="text-[12px] text-ink-mute">
-                  {formatCadence(p.interval, p.intervalCount)}
-                </span>
-              </div>
-              {p.sessionsPerCycle && (
-                <div className="mt-1 text-[12px] text-ink-mute">
-                  {p.sessionsPerCycle} session{p.sessionsPerCycle === 1 ? '' : 's'} per{' '}
+              <span className="block text-base font-medium text-ink">{p.name}</span>
+              <span className="mt-1 block font-display text-xl font-semibold text-ink tabular-nums">
+                {price(p)}
+              </span>
+              {p.sessionsPerCycle ? (
+                <span className="mt-1 block text-sm text-ink-mute">
+                  {p.sessionsPerCycle} session{p.sessionsPerCycle === 1 ? '' : 's'} each{' '}
                   {p.intervalCount > 1 ? `${p.intervalCount} ${p.interval}s` : p.interval}
-                </div>
-              )}
-              {p.description && (
-                <p className="mt-3 text-[13px] text-ink-mute leading-relaxed whitespace-pre-line">
+                </span>
+              ) : null}
+              {p.description ? (
+                <span className="mt-2 block whitespace-pre-line text-sm leading-relaxed text-ink-mute">
                   {p.description}
-                </p>
-              )}
-            </button>
-          );
-        })}
-      </div>
+                </span>
+              ) : null}
+            </RadioCard>
+          ))}
+        </RadioGroup>
+      </section>
 
       <form
         onSubmit={onSubmit}
-        className="p-5 border border-border h-fit grid gap-3"
-        style={{ borderRadius: theme.radius, background: 'var(--color-surface)' }}
+        noValidate
+        aria-labelledby="details-title"
+        className="grid h-fit gap-3 rounded-[var(--radius-container)] border border-border bg-surface p-5"
       >
-        <div className="text-[10px] uppercase tracking-wider text-ink-soft font-mono">
+        <h2 id="details-title" className="text-base font-semibold text-ink">
           Your details
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="m-name">Name</Label>
+        </h2>
+        <Field label="Name" error={errors.name} required>
           <Input
-            id="m-name"
+            ref={refs.name}
             autoComplete="name"
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="m-email">Email</Label>
+        </Field>
+        <Field label="Email" error={errors.email} required>
           <Input
-            id="m-email"
+            ref={refs.email}
             type="email"
+            inputMode="email"
             autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
           />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="m-phone">Mobile number</Label>
+        </Field>
+        <Field
+          label="Mobile number"
+          error={errors.phone}
+          hint="Use the number linked to your bank or UPI app. Payment alerts go here."
+          required
+        >
           <Input
-            id="m-phone"
+            ref={refs.phone}
             type="tel"
             inputMode="tel"
             autoComplete="tel"
@@ -145,32 +167,22 @@ export function MembershipSignup({
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
           />
-          <div className="text-[11px] text-ink-soft">
-            Must be the number linked to your bank / UPI — mandate alerts go here.
-          </div>
-        </div>
-        {plan && !payable && (
-          <div className="text-[12px] text-ink-mute">
-            This plan is priced in {plan.currency}; online sign-up supports INR plans only.
-          </div>
-        )}
-        {error && <div className="text-[12px] text-danger">{error}</div>}
-        <button
+        </Field>
+        <p className="text-sm text-ink-soft">Your details go only to this business.</p>
+        <FormError>{error}</FormError>
+        <Button
           type="submit"
-          disabled={!canSubmit}
-          className="mt-1 py-2.5 text-white text-[13px] font-medium disabled:opacity-50"
-          style={{ background: theme.accent, borderRadius: theme.radius }}
+          variant="accent"
+          size="lg"
+          pending={subscribe.isPending || leaving}
+          className="w-full"
         >
-          {subscribe.isPending
-            ? 'Setting up…'
-            : plan
-              ? `Subscribe · ${formatMoney(plan.amountCents, plan.currency)} ${formatCadence(plan.interval, plan.intervalCount)}`
-              : 'Subscribe'}
-        </button>
-        <div className="text-[11px] text-ink-soft leading-relaxed">
-          You'll approve the mandate on Cashfree's secure page. Your bank debits the same amount
-          each cycle until you cancel.
-        </div>
+          {plan ? `Join for ${price(plan)}` : 'Join'}
+        </Button>
+        <p className="text-sm leading-relaxed text-ink-mute">
+          Next, you’ll approve automatic payments on Cashfree’s secure page. The same amount is paid
+          each time until you cancel.
+        </p>
       </form>
     </div>
   );

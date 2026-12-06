@@ -1,9 +1,17 @@
-import { QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  focusManager,
+  onlineManager,
+  QueryCache,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query';
 import { httpBatchLink, loggerLink, TRPCClientError } from '@trpc/client';
 import { createTRPCReact } from '@trpc/react-query';
 import type { AppRouter } from '@udyamflow/api';
-import { router } from 'expo-router';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import * as Network from 'expo-network';
+import { router, useFocusEffect } from 'expo-router';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Platform } from 'react-native';
 import superjson from 'superjson';
 import { expoAuthClient } from '@/lib/auth';
 import { AUTH_URL } from './env';
@@ -19,10 +27,63 @@ export function trpcErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
-/** Message that is safe to show to the user for a failed query / mutation. */
-export function errorMessage(error: unknown, fallback = 'Something went wrong.'): string {
-  if (error instanceof Error && error.message) return error.message;
+const NETWORK_ERROR = /network request failed|failed to fetch|network error|aborted|timeout/i;
+
+/**
+ * Copy a person can act on for a failed query / mutation. Server (tRPC)
+ * errors carry messages written for people; transport failures and anything
+ * else get a plain sentence instead of an SDK string.
+ */
+export function errorMessage(
+  error: unknown,
+  fallback = 'Something went wrong. Try again.',
+): string {
+  if (error instanceof TRPCClientError) {
+    const code = trpcErrorCode(error);
+    if (!code || NETWORK_ERROR.test(error.message)) {
+      return "Couldn't reach UdyamFlow. Check your connection and try again.";
+    }
+    if (code === 'INTERNAL_SERVER_ERROR') return fallback;
+    if (code === 'TOO_MANY_REQUESTS') return error.message || 'Too many tries. Wait a minute.';
+    return error.message || fallback;
+  }
+  if (error instanceof Error && NETWORK_ERROR.test(error.message)) {
+    return "Couldn't reach UdyamFlow. Check your connection and try again.";
+  }
   return fallback;
+}
+
+// Refetch stale queries when the app returns to the foreground, and pause /
+// resume them with connectivity. (React Native has no window focus or
+// navigator.onLine for TanStack Query to listen to.)
+if (Platform.OS !== 'web') {
+  focusManager.setEventListener((setFocused) => {
+    const sub = AppState.addEventListener('change', (state) => setFocused(state === 'active'));
+    return () => sub.remove();
+  });
+  onlineManager.setEventListener((setOnline) => {
+    const sub = Network.addNetworkStateListener((state) => setOnline(state.isConnected !== false));
+    return () => sub.remove();
+  });
+}
+
+/**
+ * Refetches when a tab or screen comes back into focus (not on the first
+ * focus, which the query's own mount fetch covers).
+ */
+export function useRefreshOnFocus(refetch: () => unknown) {
+  const first = useRef(true);
+  const latest = useRef(refetch);
+  latest.current = refetch;
+  useFocusEffect(
+    useCallback(() => {
+      if (first.current) {
+        first.current = false;
+        return;
+      }
+      void latest.current();
+    }, []),
+  );
 }
 
 /**

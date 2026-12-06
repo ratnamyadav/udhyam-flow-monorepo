@@ -1,5 +1,6 @@
 import { PROFESSIONS, type ProfessionId, readableTextOn } from '@udyamflow/tokens';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
+import { Text } from '@/components/text';
 import { AUTH_URL } from '@/lib/env';
 import { initialsFor } from '@/lib/setup';
 
@@ -40,10 +41,10 @@ export function BookingPreview({
     <View
       accessible
       accessibilityLabel={`Preview of your booking page for ${business || 'your business'}`}
-      className="bg-surface border border-border rounded-3xl overflow-hidden"
+      className="bg-surface border border-border rounded-container overflow-hidden"
     >
-      <View className="bg-surface-mute px-4 py-2.5 border-b border-border">
-        <Text className="text-[11px] text-ink-mute font-mono text-center" numberOfLines={1}>
+      <View className="px-5 pt-4">
+        <Text className="text-xs text-ink-mute" numberOfLines={1}>
           {HOST}/book/{slug || 'your-business'}
         </Text>
       </View>
@@ -54,12 +55,12 @@ export function BookingPreview({
             style={{ backgroundColor: accent, borderRadius: 12 }}
             className="w-12 h-12 items-center justify-center"
           >
-            <Text style={{ color: onAccent }} className="text-base font-semibold">
+            <Text style={{ color: onAccent }} className="text-base font-display font-semibold">
               {badge}
             </Text>
           </View>
           <View className="flex-1">
-            <Text className="text-lg font-semibold text-ink" numberOfLines={2}>
+            <Text className="text-lg font-display font-semibold text-ink" numberOfLines={2}>
               {business.trim() || 'Your business'}
             </Text>
             <Text className="text-xs text-ink-mute mt-0.5" numberOfLines={1}>
@@ -74,13 +75,13 @@ export function BookingPreview({
           </Text>
           <View
             style={{ borderColor: accent, backgroundColor: accentSoft }}
-            className="flex-row items-center gap-2.5 border rounded-xl px-3 py-2.5"
+            className="flex-row items-center gap-2.5 border rounded-control px-3 py-2.5"
           >
             <View
               style={{ backgroundColor: accent }}
               className="w-7 h-7 rounded-full items-center justify-center"
             >
-              <Text style={{ color: onAccent }} className="text-[10px] font-semibold">
+              <Text style={{ color: onAccent }} className="text-xs font-semibold">
                 {initialsFor(person)}
               </Text>
             </View>
@@ -99,11 +100,11 @@ export function BookingPreview({
                 <View
                   key={slot}
                   style={picked ? { borderColor: accent, backgroundColor: accentSoft } : undefined}
-                  className={`flex-1 border rounded-lg py-2 ${picked ? '' : 'border-border'}`}
+                  className={`flex-1 border rounded-control py-2 ${picked ? '' : 'border-border-strong'}`}
                 >
                   <Text
                     style={picked ? { color: accentInk } : undefined}
-                    className={`text-xs text-center font-medium ${picked ? '' : 'text-ink-mute'}`}
+                    className={`text-sm text-center font-display font-semibold ${picked ? '' : 'text-ink'}`}
                   >
                     {slot}
                   </Text>
@@ -113,7 +114,7 @@ export function BookingPreview({
           </View>
         </View>
 
-        <View style={{ backgroundColor: accent }} className="rounded-xl py-3">
+        <View style={{ backgroundColor: accent }} className="rounded-control py-3">
           <Text style={{ color: onAccent }} className="text-sm font-semibold text-center">
             Book {profession.slotLabel.toLowerCase()}
           </Text>

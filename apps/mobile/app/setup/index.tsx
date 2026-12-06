@@ -1,8 +1,9 @@
 import { Redirect, useRouter } from 'expo-router';
-import { Text, TextInput, View } from 'react-native';
+import { useRef } from 'react';
+import { type TextInput as RNTextInput, View } from 'react-native';
 import { BookingPreview } from '@/components/booking-preview';
 import { SetupShell } from '@/components/setup-shell';
-import { Field } from '@/components/ui';
+import { TextField } from '@/components/ui';
 import { AUTH_URL } from '@/lib/env';
 import { initialsFor, isValidSlug, slugify, useSetup } from '@/lib/setup';
 import { trpc } from '@/lib/trpc';
@@ -17,7 +18,9 @@ export default function SetupBusiness() {
     meta: { handlesNoOrganization: true },
   });
 
-  // Already part of a workspace (set up on the web, or invited): nothing to do.
+  const slugRef = useRef<RNTextInput>(null);
+
+  // Already part of a business (set up on the web, or invited): nothing to do.
   if (membership.data && !state.organizationId) return <Redirect href="/(app)" />;
 
   const nameOk = state.business.trim().length >= 2;
@@ -42,13 +45,15 @@ export default function SetupBusiness() {
       }}
     >
       <View className="gap-6">
-        <Field
+        <TextField
           label="Business name"
           value={state.business}
           placeholder="e.g. Patel Family Clinic"
           autoCapitalize="words"
           autoComplete="organization"
           returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => slugRef.current?.focus()}
           maxLength={120}
           onChangeText={(business) =>
             patch({
@@ -59,49 +64,33 @@ export default function SetupBusiness() {
           }
         />
 
-        <View>
-          <Text className="text-[11px] uppercase tracking-wider text-ink-mute font-mono mb-1">
-            Booking link
-          </Text>
-          <View
-            className={`flex-row items-center bg-surface border rounded-md pl-3 ${
-              state.slugError ? 'border-danger' : 'border-border'
-            }`}
-          >
-            <Text className="text-base text-ink-mute" numberOfLines={1}>
-              {HOST}/book/
-            </Text>
-            <TextInput
-              accessibilityLabel="Booking link"
-              accessibilityHint={`${HOST}/book/ followed by this name`}
-              value={state.slug}
-              autoCapitalize="none"
-              autoCorrect={false}
-              maxLength={60}
-              placeholder="your-business"
-              placeholderTextColor="#8a857a"
-              // Keep a trailing dash while typing; tidy it up on blur.
-              onChangeText={(raw) =>
-                patch({
-                  slug: raw
-                    .toLowerCase()
-                    .replace(/[^a-z0-9]+/g, '-')
-                    .replace(/^-+/, ''),
-                  slugEdited: true,
-                  slugError: undefined,
-                })
-              }
-              onBlur={() => patch({ slug: slugify(state.slug) })}
-              className="flex-1 text-base text-ink py-2.5 pr-3"
-            />
-          </View>
-          <Text
-            accessibilityLiveRegion="polite"
-            className={`text-xs mt-1 ${state.slugError ? 'text-danger' : 'text-ink-mute'}`}
-          >
-            {slugHint}
-          </Text>
-        </View>
+        <TextField
+          ref={slugRef}
+          label="Booking link"
+          prefix={`${HOST}/book/`}
+          accessibilityHint={`${HOST}/book/ followed by this name`}
+          value={state.slug}
+          autoCapitalize="none"
+          autoCorrect={false}
+          maxLength={60}
+          placeholder="your-business"
+          error={state.slugError ?? (state.slug && !slugOk ? slugHint : null)}
+          hint={slugHint}
+          returnKeyType="next"
+          onSubmitEditing={() => nameOk && slugOk && router.push('/setup/template')}
+          // Keep a trailing dash while typing; tidy it up on blur.
+          onChangeText={(raw) =>
+            patch({
+              slug: raw
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-+/, ''),
+              slugEdited: true,
+              slugError: undefined,
+            })
+          }
+          onBlur={() => patch({ slug: slugify(state.slug) })}
+        />
       </View>
     </SetupShell>
   );

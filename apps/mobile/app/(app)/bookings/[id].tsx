@@ -1,13 +1,36 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { type ComponentProps, useState } from 'react';
-import { Alert, Linking, Pressable, ScrollView, Text, View } from 'react-native';
-import { ResponsiveContent } from '@/components/responsive';
-import { Button, SectionLabel } from '@/components/ui';
-import { formatDateTime, formatMoney, formatTime, statusLabel } from '@/lib/format';
+import { useState } from 'react';
+import { Alert, Linking, Pressable, View } from 'react-native';
+import { confirm, useToast } from '@/components/feedback';
+import { Screen, ScreenHeader } from '@/components/screen';
+import { Text } from '@/components/text';
+import {
+  Button,
+  Card,
+  Chip,
+  ChipGroup,
+  DetailRow,
+  ErrorState,
+  type IconName,
+  Notice,
+  SectionLabel,
+  SkeletonRows,
+  StatusBadge,
+} from '@/components/ui';
+import {
+  bookingStatusLabel,
+  formatDay,
+  formatMoney,
+  formatTime,
+  formatTimeRange,
+  paymentStatusLabel,
+  zoneNote,
+} from '@/lib/format';
 import { haptic } from '@/lib/haptics';
-import { errorMessage, trpc } from '@/lib/trpc';
+import { colors } from '@/lib/theme';
+import { errorMessage, trpc, trpcErrorCode } from '@/lib/trpc';
 
 const PAY_METHODS = [
   ['cash', 'Cash'],
@@ -15,25 +38,42 @@ const PAY_METHODS = [
   ['card', 'Card'],
   ['other', 'Other'],
 ] as const;
+type PayMethod = (typeof PAY_METHODS)[number][0];
 
 export default function BookingDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
+  const toast = useToast();
   const utils = trpc.useUtils();
+  const membership = trpc.auth.activeMembership.useQuery(undefined, {
+    meta: { handlesNoOrganization: true },
+  });
   const query = trpc.booking.get.useQuery({ id }, { enabled: !!id });
   const booking = query.data;
-  const [choosingMethod, setChoosingMethod] = useState(false);
+  const [method, setMethod] = useState<PayMethod | null>(null);
 
-  const onDone = () => {
+  const done = (message: string, undo?: () => void) => () => {
     haptic.success();
     void utils.booking.invalidate();
+    toast.success(message, undo ? { label: 'Undo', onPress: undo } : undefined);
   };
-  const cancel = trpc.booking.cancel.useMutation({ onSuccess: onDone });
-  const noShow = trpc.booking.markNoShow.useMutation({ onSuccess: onDone });
-  const complete = trpc.booking.markComplete.useMutation({ onSuccess: onDone });
-  const markPaid = trpc.booking.markPaid.useMutation({ onSuccess: onDone });
-  // Undo for a mistaken "Mark complete" / "Mark no-show" tap.
-  const reopen = trpc.booking.reopen.useMutation({ onSuccess: onDone });
+  const reopen = trpc.booking.reopen.useMutation({
+    onSuccess: done('Marked as confirmed again'),
+  });
+  const undoReopen = () => booking && reopen.mutate({ id: booking.id });
+  const cancel = trpc.booking.cancel.useMutation({ onSuccess: done('Booking cancelled') });
+  const noShow = trpc.booking.markNoShow.useMutation({
+    onSuccess: done('Marked as a no-show', undoReopen),
+  });
+  const complete = trpc.booking.markComplete.useMutation({
+    onSuccess: done('Marked complete', undoReopen),
+  });
+  const markPaid = trpc.booking.markPaid.useMutation({
+    onSuccess: () => {
+      setMethod(null);
+      done('Marked as paid')();
+    },
+  });
   const busy =
     cancel.isPending ||
     noShow.isPending ||
@@ -43,24 +83,41 @@ export default function BookingDetailScreen() {
   const mutationError =
     cancel.error ?? noShow.error ?? complete.error ?? markPaid.error ?? reopen.error;
 
+  const header = (
+    <ScreenHeader back backHref="/bookings" backLabel="Back to bookings" title="Booking" />
+  );
+
   if (query.isLoading) {
     return (
-      <View className="flex-1 bg-bg items-center justify-center">
-        <Text className="text-sm text-ink-mute">Loading…</Text>
-      </View>
+      <Screen header={header}>
+        <SkeletonRows count={4} />
+      </Screen>
     );
   }
   if (!booking) {
+    const notHere = trpcErrorCode(query.error) === 'NOT_FOUND';
     return (
-      <View className="flex-1 bg-bg items-center justify-center px-6">
-        <Text className="text-sm text-ink-mute text-center">
-          {query.error ? errorMessage(query.error) : 'Booking not found.'}
-        </Text>
-      </View>
+      <Screen header={header}>
+        <ErrorState
+          title={notHere ? 'Booking not found' : "Couldn't load this booking"}
+          message={
+            notHere
+              ? `It isn't in ${membership.data?.organizationName ?? 'this business'}. If it belongs to another business, switch to it in Settings.`
+              : errorMessage(query.error)
+          }
+          onRetry={notHere ? undefined : () => void query.refetch()}
+          retrying={query.isFetching}
+          action={{
+            label: notHere ? 'Go to bookings' : 'Back',
+            onPress: () => (notHere ? router.replace('/bookings') : router.back()),
+          }}
+        />
+      </Screen>
     );
   }
 
   const tz = booking.timezone;
+  const zone = zoneNote(tz);
   const isConfirmed = booking.status === 'confirmed';
   const canCancel = isConfirmed || booking.status === 'pending_payment';
   const owes =
@@ -78,238 +135,236 @@ export default function BookingDetailScreen() {
     reopen.reset();
   }
 
-  function confirmCancel() {
+  async function confirmCancel() {
     if (!booking) return;
     haptic.warning();
-    Alert.alert(
-      'Cancel booking?',
-      `${booking.customerName} will be told it's cancelled.${
+    const ok = await confirm({
+      title: 'Cancel this booking?',
+      message: `${booking.customerName} will be told it's cancelled.${
         booking.paymentStatus === 'paid' ? ' Refunds are issued from the web dashboard.' : ''
       }`,
-      [
-        { text: 'Keep', style: 'cancel' },
-        {
-          text: 'Cancel booking',
-          style: 'destructive',
-          onPress: () => {
-            resetErrors();
-            cancel.mutate({ id: booking.id });
-          },
-        },
-      ],
-    );
+      confirmLabel: 'Cancel booking',
+      cancelLabel: 'Keep booking',
+      destructive: true,
+    });
+    if (!ok) return;
+    resetErrors();
+    cancel.mutate({ id: booking.id });
   }
 
+  async function confirmPaid(m: PayMethod) {
+    if (!booking) return;
+    const label = PAY_METHODS.find(([k]) => k === m)?.[1] ?? 'Other';
+    const ok = await confirm({
+      title: `Mark ${amount} as paid?`,
+      message: `${booking.customerName} paid by ${label.toLowerCase()} at the desk. This can't be undone from the app.`,
+      confirmLabel: 'Mark as paid',
+      cancelLabel: 'Not yet',
+    });
+    if (!ok) return;
+    resetErrors();
+    markPaid.mutate({ id: booking.id, method: m });
+  }
+
+  const paymentLine =
+    booking.paymentStatus === 'paid' && booking.paymentProvider
+      ? `Paid ${PROVIDER_LABEL[booking.paymentProvider] ?? 'at the desk'}`
+      : booking.amountCents && booking.paymentStatus === 'unpaid'
+        ? 'Due'
+        : paymentStatusLabel(booking.paymentStatus);
+
   return (
-    <ScrollView className="flex-1 bg-bg" contentContainerClassName="px-6 pt-4 pb-12">
-      <ResponsiveContent>
-        <Text className="text-xs text-ink-mute uppercase tracking-wider font-mono">
-          Ref · {booking.id.slice(-6).toUpperCase()}
-          {booking.source === 'staff' ? ' · Added by staff' : ''}
-        </Text>
-        <Text className="text-3xl font-semibold text-ink mt-1">{booking.customerName}</Text>
-        <Text className="text-sm text-ink-mute mt-1" selectable>
-          {[booking.customerPhone, booking.customerEmail].filter(Boolean).join(' · ') ||
-            'No contact details'}
-        </Text>
-
-        {phone || booking.customerEmail ? (
-          <View className="flex-row gap-2 mt-4">
-            {phone ? <ContactButton icon="phone" label="Call" url={`tel:${phone}`} /> : null}
-            {phone ? (
-              <ContactButton
-                icon="message-circle"
-                label="WhatsApp"
-                url={`https://wa.me/${phone.replace(/^\+/, '')}`}
-              />
-            ) : null}
-            {booking.customerEmail ? (
-              <ContactButton icon="mail" label="Email" url={`mailto:${booking.customerEmail}`} />
-            ) : null}
-          </View>
+    <Screen header={header}>
+      <View className="flex-row items-center gap-2">
+        <StatusBadge status={booking.status} />
+        {booking.source === 'staff' ? (
+          <Text className="text-sm text-ink-mute">Added by your team</Text>
         ) : null}
+      </View>
+      <Text
+        accessibilityRole="header"
+        className="text-2xl font-display font-semibold text-ink mt-2"
+      >
+        {booking.customerName}
+      </Text>
+      <Text className="text-base text-ink-mute mt-0.5" selectable>
+        {[booking.customerPhone, booking.customerEmail].filter(Boolean).join(', ') ||
+          'No contact details'}
+      </Text>
 
-        <View className="bg-surface border border-border rounded-xl p-4 mt-6">
-          <Row
-            label="When"
-            value={`${formatDateTime(booking.slotStart, tz)}–${formatTime(booking.slotEnd, tz)}`}
-          />
-          <Row label="Timezone" value={tz} />
-          <Row label="With" value={booking.resourceName} />
-          {booking.serviceName ? <Row label="Service" value={booking.serviceName} /> : null}
-          <Row label="Location" value={booking.locationName} />
-          <Row label="Status" value={statusLabel(booking.status)} />
-          {booking.customerConfirmedAt ? (
-            <Row label="Customer" value="Confirmed on WhatsApp" />
+      {phone || booking.customerEmail ? (
+        <View className="flex-row gap-2 mt-4">
+          {phone ? <ContactButton icon="phone" label="Call" url={`tel:${phone}`} /> : null}
+          {phone ? (
+            <ContactButton
+              icon="message-circle"
+              label="WhatsApp"
+              url={`https://wa.me/${phone.replace(/^\+/, '')}`}
+            />
           ) : null}
-          <Row
-            label="Payment"
-            value={
-              booking.paymentStatus === 'paid' && booking.paymentProvider
-                ? `Paid · ${PROVIDER_LABEL[booking.paymentProvider] ?? booking.paymentProvider}`
-                : booking.amountCents && booking.paymentStatus === 'unpaid'
-                  ? 'Due'
-                  : statusLabel(booking.paymentStatus)
-            }
+          {booking.customerEmail ? (
+            <ContactButton icon="mail" label="Email" url={`mailto:${booking.customerEmail}`} />
+          ) : null}
+        </View>
+      ) : null}
+
+      <View className="mt-5">
+        <Card>
+          <DetailRow label="Date" value={formatDay(booking.slotStart, tz)} />
+          <DetailRow
+            label="Time"
+            value={`${formatTimeRange(booking.slotStart, booking.slotEnd, tz)}${zone ? ` (${zone})` : ''}`}
           />
-          {booking.amountCents ? <Row label="Amount" value={amount} /> : null}
+          <DetailRow label="With" value={booking.resourceName} />
+          {booking.serviceName ? <DetailRow label="Service" value={booking.serviceName} /> : null}
+          <DetailRow label="Location" value={booking.locationName} />
+          <DetailRow label="Status" value={bookingStatusLabel(booking.status)} />
+          {booking.customerConfirmedAt ? (
+            <DetailRow label="Customer" value="Confirmed on WhatsApp" />
+          ) : null}
+          <DetailRow label="Payment" value={paymentLine} />
+          {booking.amountCents ? <DetailRow label="Amount" value={amount} /> : null}
           {booking.refundedCents > 0 ? (
-            <Row label="Refunded" value={formatMoney(booking.refundedCents, booking.currency)} />
+            <DetailRow
+              label="Refunded"
+              value={formatMoney(booking.refundedCents, booking.currency)}
+            />
           ) : null}
           {booking.status === 'pending_payment' && booking.holdExpiresAt ? (
-            <Row label="Hold until" value={formatTime(booking.holdExpiresAt, tz)} />
+            <DetailRow label="Held until" value={formatTime(booking.holdExpiresAt, tz)} />
           ) : null}
-          {booking.cancelReason ? <Row label="Reason" value={booking.cancelReason} /> : null}
+          {booking.cancelReason ? <DetailRow label="Reason" value={booking.cancelReason} /> : null}
+          <DetailRow label="Reference" value={booking.id.slice(-6).toUpperCase()} />
+        </Card>
+      </View>
+
+      {booking.meetingUrl ? (
+        <View className="mt-3">
+          <Button
+            label="Open video room"
+            icon="video"
+            onPress={() => void WebBrowser.openBrowserAsync(booking.meetingUrl!)}
+          />
         </View>
+      ) : null}
 
-        {booking.meetingUrl ? (
-          <View className="mt-3">
-            <Button
-              label="Open video room"
-              icon={<Feather name="video" size={16} color="#1a1815" />}
-              onPress={() => void WebBrowser.openBrowserAsync(booking.meetingUrl!)}
-            />
-          </View>
-        ) : null}
+      {mutationError ? (
+        <View className="mt-4">
+          <Notice tone="danger">{errorMessage(mutationError)}</Notice>
+        </View>
+      ) : null}
 
-        {mutationError ? (
-          <Text className="text-sm text-danger mt-4">{errorMessage(mutationError)}</Text>
-        ) : null}
-
-        {owes ? (
-          <>
-            <SectionLabel>{`Payment · ${amount} due`}</SectionLabel>
-            {choosingMethod ? (
-              <View className="bg-surface border border-border rounded-xl p-4">
-                <Text className="text-sm text-ink mb-3">How did the customer pay?</Text>
-                <View className="flex-row flex-wrap gap-2">
-                  {PAY_METHODS.map(([method, label]) => (
-                    <Pressable
-                      key={method}
-                      accessibilityRole="button"
-                      disabled={busy}
-                      onPress={() => {
-                        resetErrors();
-                        markPaid.mutate(
-                          { id: booking.id, method },
-                          { onSettled: () => setChoosingMethod(false) },
-                        );
-                      }}
-                      className="px-4 py-2.5 rounded-md bg-ink active:opacity-90"
-                    >
-                      <Text className="text-bg font-medium">{label}</Text>
-                    </Pressable>
-                  ))}
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setChoosingMethod(false)}
-                    className="px-4 py-2.5 rounded-md border border-border"
-                  >
-                    <Text className="text-ink">Not yet</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : (
+      {owes ? (
+        <>
+          <SectionLabel>{`${amount} due`}</SectionLabel>
+          <Card>
+            <Text className="text-sm text-ink mb-3">How did the customer pay?</Text>
+            <ChipGroup label="Payment method">
+              {PAY_METHODS.map(([m, label]) => (
+                <Chip
+                  key={m}
+                  label={label}
+                  selected={method === m}
+                  disabled={busy}
+                  onPress={() => {
+                    haptic.tap();
+                    setMethod(m);
+                  }}
+                />
+              ))}
+            </ChipGroup>
+            <View className="mt-4">
               <Button
                 tone="primary"
-                label="Mark as paid"
-                icon={<Feather name="check-circle" size={16} color="#fbfaf8" />}
+                icon="check-circle"
+                label={method ? `Mark ${amount} as paid` : 'Choose how they paid'}
                 busy={markPaid.isPending}
-                disabled={busy}
-                onPress={() => {
-                  haptic.tap();
-                  setChoosingMethod(true);
-                }}
-              />
-            )}
-          </>
-        ) : null}
-
-        {canCancel ? (
-          <>
-            <SectionLabel>Actions</SectionLabel>
-            <View className="gap-2">
-              {isConfirmed ? (
-                <>
-                  <Button
-                    tone={owes ? 'secondary' : 'primary'}
-                    label="Mark complete"
-                    busy={complete.isPending}
-                    disabled={busy}
-                    onPress={() => {
-                      resetErrors();
-                      complete.mutate({ id: booking.id });
-                    }}
-                  />
-                  <Button
-                    label="Reschedule"
-                    disabled={busy}
-                    onPress={() =>
-                      router.push({ pathname: '/bookings/reschedule', params: { id: booking.id } })
-                    }
-                  />
-                  <Button
-                    label="Mark no-show"
-                    busy={noShow.isPending}
-                    disabled={busy}
-                    onPress={() => {
-                      resetErrors();
-                      noShow.mutate({ id: booking.id });
-                    }}
-                  />
-                </>
-              ) : null}
-              <Button
-                tone="danger"
-                label="Cancel booking"
-                busy={cancel.isPending}
-                disabled={busy}
-                onPress={confirmCancel}
+                busyLabel="Saving…"
+                disabled={!method || busy}
+                onPress={() => method && void confirmPaid(method)}
               />
             </View>
-          </>
-        ) : null}
+          </Card>
+        </>
+      ) : null}
 
-        {booking.status === 'completed' || booking.status === 'no_show' ? (
-          <>
-            <SectionLabel>Actions</SectionLabel>
-            <Text className="text-sm text-ink-mute mb-3">
-              Marked {booking.status === 'completed' ? 'complete' : 'as a no-show'} by mistake?
-            </Text>
+      {canCancel ? (
+        <>
+          <SectionLabel>Actions</SectionLabel>
+          <View className="gap-2">
+            {isConfirmed ? (
+              <>
+                <Button
+                  tone={owes ? 'secondary' : 'primary'}
+                  label="Mark complete"
+                  busy={complete.isPending}
+                  disabled={busy}
+                  onPress={() => {
+                    resetErrors();
+                    complete.mutate({ id: booking.id });
+                  }}
+                />
+                <Button
+                  label="Reschedule"
+                  icon="calendar"
+                  disabled={busy}
+                  onPress={() =>
+                    router.push({ pathname: '/bookings/reschedule', params: { id: booking.id } })
+                  }
+                />
+                <Button
+                  label="Mark no-show"
+                  busy={noShow.isPending}
+                  disabled={busy}
+                  onPress={() => {
+                    resetErrors();
+                    noShow.mutate({ id: booking.id });
+                  }}
+                />
+              </>
+            ) : null}
             <Button
-              label="Mark as confirmed again"
-              busy={reopen.isPending}
+              tone="danger"
+              label="Cancel booking"
+              busy={cancel.isPending}
               disabled={busy}
-              onPress={() => {
-                resetErrors();
-                reopen.mutate({ id: booking.id });
-              }}
+              onPress={() => void confirmCancel()}
             />
-          </>
-        ) : null}
-      </ResponsiveContent>
-    </ScrollView>
+          </View>
+        </>
+      ) : null}
+
+      {booking.status === 'completed' || booking.status === 'no_show' ? (
+        <>
+          <SectionLabel>Actions</SectionLabel>
+          <Text className="text-sm text-ink-mute mb-3">
+            Marked {booking.status === 'completed' ? 'complete' : 'as a no-show'} by mistake?
+          </Text>
+          <Button
+            label="Mark as confirmed again"
+            busy={reopen.isPending}
+            disabled={busy}
+            onPress={() => {
+              resetErrors();
+              reopen.mutate({ id: booking.id });
+            }}
+          />
+        </>
+      ) : null}
+    </Screen>
   );
 }
 
 const PROVIDER_LABEL: Record<string, string> = {
-  stripe: 'online (card)',
-  cashfree: 'online (UPI / card)',
-  cash: 'cash',
-  upi: 'UPI at desk',
-  card: 'card at desk',
-  other: 'at desk',
+  stripe: 'online by card',
+  cashfree: 'online (UPI or card)',
+  cash: 'in cash',
+  upi: 'by UPI at the desk',
+  card: 'by card at the desk',
+  other: 'at the desk',
 };
 
-function ContactButton({
-  icon,
-  label,
-  url,
-}: {
-  icon: ComponentProps<typeof Feather>['name'];
-  label: string;
-  url: string;
-}) {
+function ContactButton({ icon, label, url }: { icon: IconName; label: string; url: string }) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -317,24 +372,13 @@ function ContactButton({
       onPress={() => {
         haptic.tap();
         void Linking.openURL(url).catch(() =>
-          Alert.alert(`Can't open ${label}`, 'No app on this device can handle it.'),
+          Alert.alert(`Can't open ${label}`, 'No app on this phone can open it.'),
         );
       }}
-      className="flex-1 items-center gap-1 py-3 bg-surface border border-border rounded-md active:opacity-90"
+      className="flex-1 min-h-14 items-center justify-center gap-1 py-2.5 bg-surface border border-border-strong rounded-control active:opacity-80"
     >
-      <Feather name={icon} size={18} color="#1a1815" />
-      <Text className="text-xs text-ink">{label}</Text>
+      <Feather name={icon} size={20} color={colors.ink} />
+      <Text className="text-sm text-ink font-medium">{label}</Text>
     </Pressable>
-  );
-}
-
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <View className="flex-row justify-between gap-4 py-1.5">
-      <Text className="text-xs uppercase tracking-wider text-ink-mute font-mono">{label}</Text>
-      <Text className="text-sm text-ink flex-shrink text-right" selectable>
-        {value}
-      </Text>
-    </View>
   );
 }

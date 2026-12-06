@@ -1,7 +1,9 @@
-import { Link, Redirect, useRouter } from 'expo-router';
-import { Text, View } from 'react-native';
+import { Redirect, useRouter } from 'expo-router';
+import { View } from 'react-native';
 import { EmailCodeForm } from '@/components/email-code-form';
-import { ResponsiveContent } from '@/components/responsive';
+import { Screen } from '@/components/screen';
+import { Text } from '@/components/text';
+import { Button, Card, TextButton } from '@/components/ui';
 import { useSession } from '@/lib/auth';
 
 export default function SignInScreen() {
@@ -12,29 +14,38 @@ export default function SignInScreen() {
   if (session) return <Redirect href="/(app)" />;
 
   return (
-    <View className="flex-1 bg-bg px-6 justify-center">
-      <ResponsiveContent variant="form">
-        <Text className="text-3xl font-semibold text-ink">UdyamFlow</Text>
-        <Text className="text-base text-ink-mute mt-1 mb-8">Sign in to your workspace</Text>
+    <Screen width="form" centered>
+      <Text accessibilityRole="header" className="text-3xl font-display font-bold text-ink">
+        UdyamFlow
+      </Text>
+      <Text className="text-lg text-ink-mute mt-1 mb-2">Sign in to your appointment book</Text>
+      <Text className="text-sm text-ink-mute mb-7">
+        We'll email you a code, no password needed. New here? The same code creates your account.
+      </Text>
 
-        {/* The (app) layout sends users without an organization to /no-organization. */}
-        <EmailCodeForm submitLabel="Sign in" onSignedIn={() => router.replace('/(app)')} />
+      {/* The (app) layout sends users without a business to /no-organization. */}
+      <EmailCodeForm submitLabel="Sign in" onSignedIn={() => router.replace('/(app)')} />
 
-        <Link href="/sign-up" className="mt-4 self-center">
-          <Text className="text-sm text-ink-mute">
-            Don't have an account? <Text className="text-ink underline">Sign up</Text>
+      <View className="flex-row flex-wrap items-center justify-center mt-4">
+        <Text className="text-sm text-ink-mute">Setting up a new business? </Text>
+        <TextButton label="Create an account" onPress={() => router.push('/sign-up')} />
+      </View>
+
+      <View className="mt-8">
+        <Card>
+          <Text className="text-base font-semibold text-ink">Booking an appointment?</Text>
+          <Text className="text-sm text-ink-mute mt-1">
+            You don't need an account to book with a clinic, salon or court.
           </Text>
-        </Link>
-
-        <View className="mt-8 pt-6 border-t border-border">
-          <Text className="text-xs text-ink-mute text-center mb-2 uppercase tracking-wider font-mono">
-            Booking an appointment?
-          </Text>
-          <Link href="/book" className="self-center">
-            <Text className="text-sm text-ink underline text-center">Book an appointment →</Text>
-          </Link>
-        </View>
-      </ResponsiveContent>
-    </View>
+          <View className="mt-3">
+            <Button
+              label="Book an appointment"
+              icon="calendar"
+              onPress={() => router.push('/book')}
+            />
+          </View>
+        </Card>
+      </View>
+    </Screen>
   );
 }

@@ -1,15 +1,18 @@
 'use client';
 import { authClient } from '@udyamflow/auth/client';
-import { Button } from '@udyamflow/ui';
+import { Button, Checkbox, FormError } from '@udyamflow/ui';
+import { Check } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
+import { AuthFallback } from '@/components/auth/auth-fallback';
+import { errorMessage } from '@/lib/errors';
 
 // OAuth consent for AI assistants (MCP clients). Reached from
 // /api/auth/oauth2/authorize with a signed query; the auth client sends that
 // query back with the decision and follows the redirect to the assistant.
 export default function ConsentPage() {
   return (
-    <Suspense fallback={<p>Loading…</p>}>
+    <Suspense fallback={<AuthFallback />}>
       <Consent />
     </Suspense>
   );
@@ -50,60 +53,57 @@ function Consent() {
     const res = await authClient.oauth2.consent(accept ? { accept, scope } : { accept });
     // On success the auth client navigates to the assistant.
     if (res.error) {
-      setError(res.error.message ?? 'Something went wrong. Try connecting again.');
+      setError(errorMessage(res.error, 'Something went wrong. Try connecting again.'));
       setBusy(false);
     }
   }
 
   const name = clientName ?? 'An AI assistant';
   return (
-    <div className="w-full max-w-[420px]">
-      <h1 className="text-[28px] font-medium tracking-tight text-ink mb-2">
+    <div className="w-full max-w-md">
+      <h1 className="font-display text-3xl font-bold leading-tight text-ink [font-stretch:112%]">
         Connect {name} to UdyamFlow?
       </h1>
-      <p className="text-sm text-ink-mute mb-6">
+      <p className="mt-3 text-base text-ink-mute">
         {name} will work in{' '}
-        <strong className="text-ink">{workspace.data?.name ?? 'your workspace'}</strong> as you.
+        <strong className="font-semibold text-ink">
+          {workspace.data?.name ?? 'your workspace'}
+        </strong>{' '}
+        as you.
       </p>
       {returnHost && (
-        <p className="text-sm text-ink-mute mb-6 -mt-3">
-          Approving sends you back to <strong className="text-ink break-all">{returnHost}</strong>.
-          Only continue if that's the assistant you're connecting.
+        <p className="mt-3 rounded-[var(--radius-control)] bg-warning-soft px-3 py-2 text-sm text-ink">
+          Approving sends you back to{' '}
+          <strong className="break-all font-semibold">{returnHost}</strong>. Only continue if that's
+          the assistant you're connecting.
         </p>
       )}
-      <ul className="text-sm text-ink space-y-2 mb-5">
-        <li>✓ See your bookings, schedule, customers, staff and reports</li>
+      <ul className="mt-6 space-y-3 text-base text-ink">
+        <li className="flex gap-3">
+          <Check aria-hidden className="mt-1 size-4 shrink-0 text-success" />
+          See your bookings, schedule, customers, team and reports
+        </li>
         {wantsWrite && (
           <li>
-            <label className="flex items-start gap-2">
-              <input
-                type="checkbox"
-                className="mt-1"
-                checked={allowChanges}
-                onChange={(e) => setAllowChanges(e.target.checked)}
-              />
-              <span>
-                Also book, move and cancel appointments, block time off and add customer notes
-              </span>
-            </label>
+            <Checkbox
+              checked={allowChanges}
+              onCheckedChange={setAllowChanges}
+              label="Also book, move and cancel appointments, block time off and add customer notes"
+            />
           </li>
         )}
       </ul>
-      <p className="text-xs text-ink-mute mb-6">
+      <p className="mt-5 text-sm text-ink-mute">
         It can't issue refunds, change payment settings or manage your team. You can disconnect it
-        any time in Settings → AI assistants.
+        any time in AI assistant settings.
       </p>
-      {error && (
-        <p role="alert" className="text-sm text-danger mb-3">
-          {error}
-        </p>
-      )}
-      <div className="flex gap-3">
-        <Button className="flex-1" disabled={busy} onClick={() => decide(true)}>
-          {busy ? 'Connecting…' : 'Allow'}
+      <FormError className="mt-4">{error}</FormError>
+      <div className="mt-6 flex flex-wrap gap-3">
+        <Button size="lg" className="flex-1" pending={busy} onClick={() => decide(true)}>
+          {busy ? 'Connecting' : `Allow ${name}`}
         </Button>
-        <Button variant="outline" disabled={busy} onClick={() => decide(false)}>
-          Cancel
+        <Button size="lg" variant="outline" disabled={busy} onClick={() => decide(false)}>
+          Don't connect
         </Button>
       </div>
     </div>

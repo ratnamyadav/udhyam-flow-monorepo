@@ -5,11 +5,11 @@ import { notFound, redirect } from 'next/navigation';
 import { CashfreeMandateCheckout } from '@/components/memberships/cashfree-mandate-checkout';
 import { loadPublicTenant, NoticeCard, PublicShell } from '@/components/memberships/public-shell';
 
-// The membership "authorization link": resolves our subscription id to its
-// Cashfree session and opens the mandate checkout. Doubles as a resume link
-// if the customer closed the Cashfree window before approving.
+// The membership approval link: resolves our subscription id to its
+// Cashfree session and opens the automatic-payments approval. Doubles as a
+// resume link if the customer closed the Cashfree window before approving.
 
-export const metadata = { robots: { index: false } };
+export const metadata = { title: 'Set up automatic payments', robots: { index: false } };
 
 export default async function AuthorizeMembershipPage({
   params,
@@ -22,7 +22,7 @@ export default async function AuthorizeMembershipPage({
   const { sub } = await searchParams;
   const tenant = await loadPublicTenant(orgSlug);
   if (!tenant) notFound();
-  const { org, theme } = tenant;
+  const { org, theme, density } = tenant;
 
   const [row] = sub
     ? await db
@@ -42,11 +42,10 @@ export default async function AuthorizeMembershipPage({
 
   if (!row) {
     return (
-      <PublicShell theme={theme} orgSlug={orgSlug}>
+      <PublicShell theme={theme} density={density} width="sm">
         <NoticeCard
-          theme={theme}
           title="Membership not found"
-          body="This approval link doesn't match a membership sign-up."
+          body="This link doesn’t match a membership sign-up. Start again from the memberships page."
           href={`/book/${orgSlug}/memberships`}
           cta="See memberships"
         />
@@ -60,11 +59,10 @@ export default async function AuthorizeMembershipPage({
   }
 
   return (
-    <PublicShell theme={theme} orgSlug={orgSlug}>
+    <PublicShell theme={theme} density={density} width="sm">
       <CashfreeMandateCheckout
         sessionId={row.sessionId}
         mode={env.CASHFREE_ENV === 'production' ? 'production' : 'sandbox'}
-        theme={theme}
       />
     </PublicShell>
   );

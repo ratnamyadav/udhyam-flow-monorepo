@@ -1,17 +1,30 @@
 import { formatInr, GST_STATES } from '@udyamflow/api/gst';
 import { documentTitle, getPublicInvoice } from '@udyamflow/api/invoicing';
-import { db } from '@udyamflow/db';
+import { db, schema } from '@udyamflow/db';
+import { formatDate, formatMoney, formatTime, formatZone } from '@udyamflow/tokens';
+import { Badge } from '@udyamflow/ui';
+import { eq } from 'drizzle-orm';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import { ForceLightScript } from '@/components/public/force-light-script';
+import { PoweredBy } from '@/components/public/powered-by';
+import { loadPublicTenantById } from '@/lib/public-tenant';
+import { requestLocale } from '@/lib/request-locale';
+import { publicThemeStyle } from '@/lib/theme';
 import { PrintButton } from './print-button';
 
 // Public, printable invoice for the built-in GST provider. The URL carries
 // the invoice's random UUID, which is the only credential — same model as
-// Stripe's hosted invoice links. Always light-themed so it prints cleanly;
-// "Download PDF" is the browser's print-to-PDF.
+// Stripe's hosted invoice links. Always light so it prints cleanly;
+// "Download PDF" is the browser's print-to-PDF. Dates and times are in the
+// booking location's timezone.
 
 export const dynamic = 'force-dynamic';
-export const metadata: Metadata = { title: 'Invoice', robots: { index: false, follow: false } };
+export const metadata: Metadata = {
+  title: 'Invoice',
+  robots: { index: false, follow: false },
+  referrer: 'no-referrer',
+};
 
 function stateLabel(code: string | null): string {
   if (!code) return '—';
@@ -25,126 +38,119 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   if (!data || data.invoice.status === 'pending') notFound();
   const { invoice: inv, booking, tenant, serviceName } = data;
 
-  const title = documentTitle(inv.documentType);
+  const [[loc], brand] = await Promise.all([
+    db
+      .select({ timezone: schema.location.timezone })
+      .from(schema.booking)
+      .innerJoin(schema.location, eq(schema.location.id, schema.booking.locationId))
+      .where(eq(schema.booking.id, inv.bookingId)),
+    loadPublicTenantById(inv.organizationId),
+  ]);
+  const timezone = loc?.timezone ?? 'Asia/Kolkata';
   const isInr = inv.currency === 'INR';
+  // GST documents read in Indian formatting; other currencies follow the reader.
+  const locale = isInr ? 'en-IN' : await requestLocale(inv.currency);
+
+  const title = documentTitle(inv.documentType);
   const amt = (cents: number | null) =>
-    isInr ? `₹${formatInr(cents ?? 0)}` : `${inv.currency} ${((cents ?? 0) / 100).toFixed(2)}`;
-  const issued = (inv.issuedAt ?? inv.createdAt).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'Asia/Kolkata',
+    isInr ? `₹${formatInr(cents ?? 0)}` : formatMoney(cents ?? 0, inv.currency, { locale });
+  const issued = formatDate(inv.issuedAt ?? inv.createdAt, timezone, {
+    locale,
+    weekday: false,
+    year: 'always',
   });
-  const serviceDate = booking.slotStart.toLocaleString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: 'Asia/Kolkata',
-  });
+  const serviceDate = `${formatDate(booking.slotStart, timezone, { locale, weekday: false, year: 'always' })}, ${formatTime(booking.slotStart, timezone, { locale })} (${formatZone(timezone, booking.slotStart, { locale })})`;
   const taxInvoice = inv.documentType === 'tax_invoice';
   const interState = (inv.igstCents ?? 0) > 0;
   const rate = (inv.gstRateBps ?? 0) / 100;
+  const label = 'text-xs text-ink-mute';
 
   return (
-    <div className="min-h-screen bg-neutral-100 px-4 sm:px-6 py-10 print:bg-white print:px-0 print:py-0 text-neutral-900">
-      <div className="max-w-[820px] mx-auto mb-4 flex justify-end print:hidden">
+    <div
+      className="min-h-dvh bg-bg px-4 py-6 text-ink sm:px-6 sm:py-10 print:bg-transparent print:p-0"
+      style={brand ? publicThemeStyle(brand.theme) : undefined}
+    >
+      <ForceLightScript />
+      <div className="mx-auto mb-4 flex max-w-[820px] justify-end print:hidden">
         <PrintButton />
       </div>
-      <article className="max-w-[820px] mx-auto bg-white shadow-sm print:shadow-none p-5 sm:p-10 print:p-10 text-[13px] break-words">
-        <header className="flex flex-col gap-4 sm:flex-row sm:justify-between sm:items-start print:flex-row print:justify-between print:items-start border-b border-neutral-200 pb-6">
+      <main
+        id="main"
+        className="mx-auto max-w-[820px] rounded-[var(--radius-container)] border border-border bg-surface p-5 text-sm break-words sm:p-10 print:rounded-none print:border-0 print:p-10"
+      >
+        <header className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-start sm:justify-between print:flex-row print:items-start print:justify-between">
           <div>
             {tenant.logoUrl && (
-              <img src={tenant.logoUrl} alt="" className="h-10 mb-3 object-contain" />
+              <img src={tenant.logoUrl} alt="" className="mb-3 h-10 object-contain" />
             )}
-            <div className="text-[18px] font-semibold">{tenant.legalName || tenant.name}</div>
+            <p className="font-display text-lg font-semibold">{tenant.legalName || tenant.name}</p>
             {tenant.billingAddress && (
-              <div className="whitespace-pre-line text-neutral-600 mt-1">
-                {tenant.billingAddress}
-              </div>
+              <p className="mt-1 whitespace-pre-line text-ink-mute">{tenant.billingAddress}</p>
             )}
             {tenant.gstStateCode && (
-              <div className="text-neutral-600">State: {stateLabel(tenant.gstStateCode)}</div>
+              <p className="text-ink-mute">State: {stateLabel(tenant.gstStateCode)}</p>
             )}
-            {inv.supplierGstin && <div className="mt-1 font-mono">GSTIN: {inv.supplierGstin}</div>}
+            {inv.supplierGstin && <p className="mt-1 tabular-nums">GSTIN: {inv.supplierGstin}</p>}
           </div>
           <div className="sm:text-right print:text-right">
-            <div
-              className="text-[22px] font-semibold tracking-tight"
-              style={{ color: tenant.accent ?? undefined }}
-            >
-              {title}
-            </div>
-            <div className="mt-2 font-mono">{inv.number}</div>
-            <div className="text-neutral-600">Date: {issued}</div>
-            <div
-              className={`inline-block mt-2 text-[11px] uppercase tracking-wider px-2 py-0.5 rounded ${
-                inv.status === 'paid'
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-amber-100 text-amber-800'
-              }`}
-            >
+            <h1 className="text-xl font-semibold text-accent-ink">{title}</h1>
+            <p className="mt-2 font-display tabular-nums">{inv.number}</p>
+            <p className="text-ink-mute">Date: {issued}</p>
+            <Badge tone={inv.status === 'paid' ? 'success' : 'warning'} className="mt-2">
               {inv.status === 'paid' ? 'Paid' : 'Payment due'}
-            </div>
+            </Badge>
           </div>
         </header>
 
-        <section className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-6 py-6 border-b border-neutral-200">
+        <section className="grid grid-cols-1 gap-6 border-b border-border py-6 sm:grid-cols-2 print:grid-cols-2">
           <div>
-            <div className="text-[11px] uppercase tracking-wider text-neutral-500 mb-1">
-              Billed to
-            </div>
-            <div className="font-medium">{booking.customerName}</div>
+            <h2 className={`${label} mb-1 font-sans font-normal`}>Billed to</h2>
+            <p className="font-medium">{booking.customerName}</p>
             {booking.customerEmail && (
-              <div className="text-neutral-600 break-all">{booking.customerEmail}</div>
+              <p className="break-all text-ink-mute">{booking.customerEmail}</p>
             )}
-            {booking.customerPhone && (
-              <div className="text-neutral-600">{booking.customerPhone}</div>
-            )}
-            {inv.customerGstin && <div className="mt-1 font-mono">GSTIN: {inv.customerGstin}</div>}
+            {booking.customerPhone && <p className="text-ink-mute">{booking.customerPhone}</p>}
+            {inv.customerGstin && <p className="mt-1 tabular-nums">GSTIN: {inv.customerGstin}</p>}
           </div>
           {inv.documentType !== 'invoice' && (
             <div className="sm:text-right print:text-right">
-              <div className="text-[11px] uppercase tracking-wider text-neutral-500 mb-1">
-                Place of supply
-              </div>
-              <div>{stateLabel(inv.placeOfSupply)}</div>
-              {taxInvoice && <div className="text-neutral-600 mt-1">Reverse charge: No</div>}
+              <h2 className={`${label} mb-1 font-sans font-normal`}>Place of supply</h2>
+              <p>{stateLabel(inv.placeOfSupply)}</p>
+              {taxInvoice && <p className="mt-1 text-ink-mute">Reverse charge: No</p>}
             </div>
           )}
         </section>
 
-        <div className="overflow-x-auto print:overflow-visible mt-6">
+        <div className="mt-6 overflow-x-auto print:overflow-visible">
           <table className="w-full">
             <thead>
-              <tr className="text-left text-[11px] uppercase tracking-wider text-neutral-500 border-b border-neutral-200">
-                <th className="py-2 font-medium">Description</th>
-                <th className="py-2 font-medium">SAC</th>
-                <th className="py-2 font-medium text-right">
+              <tr className={`border-b border-border text-left ${label}`}>
+                <th className="py-2 font-normal">Description</th>
+                <th className="py-2 font-normal">SAC</th>
+                <th className="py-2 text-right font-normal">
                   {taxInvoice ? 'Taxable value' : 'Amount'}
                 </th>
-                {taxInvoice && <th className="py-2 font-medium text-right">GST</th>}
+                {taxInvoice && <th className="py-2 text-right font-normal">GST</th>}
               </tr>
             </thead>
             <tbody>
-              <tr className="border-b border-neutral-100 align-top">
+              <tr className="border-b border-border align-top">
                 <td className="py-3">
-                  <div className="font-medium">{serviceName}</div>
-                  <div className="text-neutral-600">{serviceDate}</div>
+                  <p className="font-medium">{serviceName}</p>
+                  <p className="text-ink-mute">{serviceDate}</p>
                 </td>
-                <td className="py-3 font-mono">{inv.sacCode ?? '—'}</td>
-                <td className="py-3 text-right font-mono">
+                <td className="py-3 tabular-nums">{inv.sacCode ?? '—'}</td>
+                <td className="py-3 text-right tabular-nums">
                   {amt(inv.taxableCents ?? inv.amountCents)}
                 </td>
-                {taxInvoice && <td className="py-3 text-right font-mono">{rate}%</td>}
+                {taxInvoice && <td className="py-3 text-right tabular-nums">{rate}%</td>}
               </tr>
             </tbody>
           </table>
         </div>
 
-        <div className="flex justify-end mt-6">
-          <dl className="w-full sm:w-[300px] print:w-[300px] space-y-1.5">
+        <div className="mt-6 flex justify-end">
+          <dl className="w-full space-y-1.5 sm:w-[300px] print:w-[300px]">
             {taxInvoice && (
               <>
                 <Row label="Taxable value" value={amt(inv.taxableCents)} />
@@ -158,35 +164,38 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
                 )}
               </>
             )}
-            <div className="flex justify-between border-t border-neutral-300 pt-2 text-[15px] font-semibold">
+            <div className="flex justify-between border-t border-border-strong pt-2 text-base font-semibold">
               <dt>Total</dt>
-              <dd className="font-mono">{amt(inv.amountCents)}</dd>
+              <dd className="tabular-nums">{amt(inv.amountCents)}</dd>
             </div>
           </dl>
         </div>
 
-        <footer className="mt-10 pt-6 border-t border-neutral-200 text-[11px] text-neutral-500 space-y-1">
+        <footer className="mt-10 space-y-1 border-t border-border pt-6 text-xs text-ink-mute">
           {inv.documentType === 'bill_of_supply' && (
-            <div>
+            <p>
               {inv.taxNote ??
                 (inv.supplierGstin
                   ? 'Exempt supply — no GST charged.'
                   : 'Supplier not registered under GST — no GST charged.')}
-            </div>
+            </p>
           )}
-          {taxInvoice && <div>Amounts are inclusive of GST.</div>}
-          <div>This is a computer-generated document and does not require a signature.</div>
+          {taxInvoice && <p>Amounts are inclusive of GST.</p>}
+          <p>This is a computer-generated document and does not require a signature.</p>
         </footer>
-      </article>
+      </main>
+      <div className="mx-auto mt-4 max-w-[820px] print:hidden">
+        <PoweredBy />
+      </div>
     </div>
   );
 }
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex justify-between text-neutral-700">
+    <div className="flex justify-between text-ink-mute">
       <dt>{label}</dt>
-      <dd className="font-mono">{value}</dd>
+      <dd className="tabular-nums text-ink">{value}</dd>
     </div>
   );
 }

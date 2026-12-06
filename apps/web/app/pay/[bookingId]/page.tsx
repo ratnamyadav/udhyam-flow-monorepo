@@ -1,166 +1,144 @@
 import { db, schema } from '@udyamflow/db';
-import { tenantThemeStyle } from '@udyamflow/tokens';
+import { formatDate, formatMoney, formatTime, formatZone } from '@udyamflow/tokens';
+import { buttonVariants } from '@udyamflow/ui';
 import { eq } from 'drizzle-orm';
 import type { Metadata } from 'next';
-import { settingsToTheme } from '@/lib/theme';
+import { OutcomeCard } from '@/components/public/outcome-card';
+import { TenantShell } from '@/components/public/tenant-shell';
+import { loadPublicTenantById } from '@/lib/public-tenant';
+import { requestLocale } from '@/lib/request-locale';
 import { PayRedirect } from './pay-redirect';
 
-// Pay link from the WhatsApp/SMS reminder (`/pay/<bookingId>`). The booking
-// id is the unguessable capability, same as payment.createCheckout. We
-// render a tiny page that starts checkout client-side instead of creating
-// it during the GET — WhatsApp's link-preview crawler fetches every URL it
-// sees, and a crawler shouldn't open gateway orders.
+// Pay link from the WhatsApp/SMS reminder (`/pay/<bookingId>`), usually
+// opened on a phone. The booking id is the unguessable capability, same as
+// payment.createCheckout. Checkout starts client-side rather than during the
+// GET: WhatsApp's link-preview crawler fetches every URL it sees, and a
+// crawler shouldn't open gateway orders.
 
 export const metadata: Metadata = {
-  title: 'Pay for your booking — UdyamFlow',
+  title: 'Pay for your booking',
   robots: { index: false, follow: false },
+  referrer: 'no-referrer',
 };
-
-function priceFor(cents: number, currency: string) {
-  try {
-    return new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(cents / 100);
-  } catch {
-    return `${currency} ${(cents / 100).toFixed(2)}`;
-  }
-}
 
 export default async function PayPage({ params }: { params: Promise<{ bookingId: string }> }) {
   const { bookingId } = await params;
 
-  const [booking] = await db.select().from(schema.booking).where(eq(schema.booking.id, bookingId));
-  if (!booking) {
+  const [row] = await db
+    .select({
+      booking: schema.booking,
+      timezone: schema.location.timezone,
+      locationCurrency: schema.location.currency,
+      resourceName: schema.resource.name,
+      service: schema.service,
+    })
+    .from(schema.booking)
+    .innerJoin(schema.location, eq(schema.location.id, schema.booking.locationId))
+    .innerJoin(schema.resource, eq(schema.resource.id, schema.booking.resourceId))
+    .leftJoin(schema.service, eq(schema.service.id, schema.booking.serviceId))
+    .where(eq(schema.booking.id, bookingId));
+
+  if (!row) {
     return (
-      <Message
-        title="Booking not found"
-        body="This payment link doesn't match a booking we have on file. Please check the link or contact the business."
-      />
+      <TenantShell theme={null}>
+        <OutcomeCard title="Payment link not found">
+          This link doesn’t match a booking. Check the link in your message, or contact the
+          business.
+        </OutcomeCard>
+      </TenantShell>
     );
   }
 
-  const [org] = await db
-    .select()
-    .from(schema.organization)
-    .where(eq(schema.organization.id, booking.organizationId));
-  const [settings] = await db
-    .select()
-    .from(schema.tenantSettings)
-    .where(eq(schema.tenantSettings.organizationId, booking.organizationId));
-  const theme = settingsToTheme({
-    org: org ? { id: org.id, name: org.name, slug: org.slug, logo: org.logo } : null,
-    settings: settings ?? null,
-  });
-  const styleVars = tenantThemeStyle(theme);
-  const bookHref = org ? `/book/${org.slug}` : '/';
-
-  const [svc] = booking.serviceId
-    ? await db.select().from(schema.service).where(eq(schema.service.id, booking.serviceId))
-    : [];
-  const [loc] = await db
-    .select({ timezone: schema.location.timezone })
-    .from(schema.location)
-    .where(eq(schema.location.id, booking.locationId));
+  const { booking, service } = row;
+  const tenant = await loadPublicTenantById(booking.organizationId);
+  const theme = tenant?.theme ?? null;
+  const bookHref = theme ? `/book/${theme.slug}` : '/';
+  const again = (
+    <a href={bookHref} className={buttonVariants({ variant: 'accent', size: 'lg' })}>
+      Book again
+    </a>
+  );
+  const shell = (children: React.ReactNode) => (
+    <TenantShell theme={theme} density={tenant?.density}>
+      {children}
+    </TenantShell>
+  );
 
   if (booking.paymentStatus === 'paid' || booking.paymentStatus === 'partially_refunded') {
-    return (
-      <Message
-        styleVars={styleVars}
-        title="Already paid"
-        body="Thanks — we've already received payment for this booking. Nothing more to do."
-      />
+    return shell(
+      <OutcomeCard title="Already paid">
+        We’ve received payment for this booking. There’s nothing more to do.
+      </OutcomeCard>,
     );
   }
   if (booking.status === 'expired') {
-    return (
-      <Message
-        styleVars={styleVars}
-        title="This slot was released"
-        body="Payment wasn't completed in time, so the slot was released. Please book again."
-        href={bookHref}
-        cta="Book again"
-      />
+    return shell(
+      <OutcomeCard title="This time was released" action={again}>
+        Payment didn’t finish in time, so the slot went back on the booking page. Book again to pick
+        a time.
+      </OutcomeCard>,
     );
   }
   if (booking.status === 'cancelled' || booking.paymentStatus === 'refunded') {
-    return (
-      <Message
-        styleVars={styleVars}
-        title="Booking cancelled"
-        body="This booking has been cancelled, so there's nothing to pay."
-        href={bookHref}
-        cta="Book again"
-      />
+    return shell(
+      <OutcomeCard title="This booking was cancelled" action={again}>
+        There’s nothing to pay for this booking.
+      </OutcomeCard>,
     );
   }
+
   // Price snapshot taken at booking time; older bookings use the service's.
-  const amountCents = booking.amountCents ?? svc?.priceCents ?? 0;
-  const currency = booking.currency ?? svc?.currency ?? 'INR';
+  const amountCents = booking.amountCents ?? service?.priceCents ?? 0;
+  const currency = booking.currency ?? service?.currency ?? row.locationCurrency;
   if (amountCents === 0) {
-    return (
-      <Message
-        styleVars={styleVars}
-        title="Nothing to pay"
-        body="This booking is free — just turn up at your appointment time."
-      />
+    return shell(
+      <OutcomeCard title="Nothing to pay">
+        This booking is free. Just arrive at your booking time.
+      </OutcomeCard>,
     );
   }
 
-  const when = booking.slotStart.toLocaleString('en-IN', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-    timeZone: loc?.timezone ?? 'UTC',
-  });
+  const locale = await requestLocale(currency);
+  const price = formatMoney(amountCents, currency, { locale });
+  const when = `${formatDate(booking.slotStart, row.timezone, { locale })}, ${formatTime(booking.slotStart, row.timezone, { locale })}`;
 
-  return (
-    <div className="bg-bg p-12 min-h-[100vh]" style={styleVars}>
-      <div className="max-w-[460px] mx-auto">
-        <div className="text-[11px] text-ink-soft uppercase tracking-wider mb-3 font-mono">
-          {org?.name ?? 'Payment'}
+  return shell(
+    <section className="rounded-[var(--radius-container)] border border-border bg-surface p-5 sm:p-6">
+      <h1 className="text-2xl font-semibold leading-tight text-ink tabular-nums">Pay {price}</h1>
+      <dl className="mt-4 grid gap-2 text-sm">
+        <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3">
+          <dt className="text-ink-mute">For</dt>
+          <dd className="text-ink">
+            {[service?.name ?? booking.serviceSnapshot?.name, row.resourceName]
+              .filter(Boolean)
+              .join(' with ')}
+          </dd>
         </div>
-        <h1 className="text-[28px] m-0 font-medium tracking-tight text-ink">
-          Pay {priceFor(amountCents, currency)}
-        </h1>
-        <p className="text-[14px] text-ink-mute mt-3 leading-relaxed">
-          {svc?.name ?? 'Your booking'} on <strong className="text-ink">{when}</strong>. Reference{' '}
-          <span className="font-mono">{booking.id.slice(-6).toUpperCase()}</span>.
-        </p>
-        <PayRedirect bookingId={booking.id} />
-      </div>
-    </div>
-  );
-}
-
-function Message({
-  title,
-  body,
-  styleVars,
-  href,
-  cta,
-}: {
-  title: string;
-  body: string;
-  styleVars?: React.CSSProperties;
-  href?: string;
-  cta?: string;
-}) {
-  return (
-    <div className="bg-bg p-12 min-h-[100vh]" style={styleVars}>
-      <div className="max-w-[460px] mx-auto">
-        <h1 className="text-[28px] m-0 font-medium tracking-tight text-ink">{title}</h1>
-        <p className="text-[14px] text-ink-mute mt-3 leading-relaxed">{body}</p>
-        {href && cta && (
-          <a
-            href={href}
-            className="mt-6 inline-block px-5 py-2.5 text-[var(--accent-fg,#fff)] text-[13px] font-medium rounded-md"
-            style={{ background: 'var(--accent, #1a1815)' }}
-          >
-            {cta}
-          </a>
-        )}
-      </div>
-    </div>
+        <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3">
+          <dt className="text-ink-mute">When</dt>
+          <dd className="text-ink tabular-nums">
+            {when}{' '}
+            <span className="text-ink-mute">
+              ({formatZone(row.timezone, booking.slotStart, { locale })})
+            </span>
+          </dd>
+        </div>
+        <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3">
+          <dt className="text-ink-mute">Reference</dt>
+          <dd className="font-display font-semibold text-ink tabular-nums">
+            {booking.id.slice(-6).toUpperCase()}
+          </dd>
+        </div>
+      </dl>
+      <PayRedirect
+        bookingId={booking.id}
+        label={`Continue to pay ${price}`}
+        holdExpiresAt={
+          booking.status === 'pending_payment'
+            ? (booking.holdExpiresAt?.toISOString() ?? null)
+            : null
+        }
+      />
+    </section>,
   );
 }

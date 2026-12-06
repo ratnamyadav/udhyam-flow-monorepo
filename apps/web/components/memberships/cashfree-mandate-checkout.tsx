@@ -1,6 +1,7 @@
 'use client';
 
 import type { TenantTheme } from '@udyamflow/tokens';
+import { Button, FormError, Spinner } from '@udyamflow/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 // Opens Cashfree's hosted mandate-approval checkout. Cashfree Subscriptions
@@ -47,13 +48,13 @@ export function loadCashfreeJs(): Promise<void> {
 export function CashfreeMandateCheckout({
   sessionId,
   mode,
-  theme,
-  title = 'Approve your mandate',
-  description = "Taking you to Cashfree to approve the recurring payment with UPI Autopay, net banking or your card. You'll come back here once it's done.",
+  title = 'Set up automatic payments',
+  description = 'We’re opening Cashfree’s secure page so you can approve automatic payments with UPI, net banking or your card. You’ll come back here when it’s done.',
 }: {
   sessionId: string;
   mode: 'sandbox' | 'production';
-  theme: TenantTheme;
+  /** Kept for existing callers; colours come from the page's CSS variables. */
+  theme?: TenantTheme;
   title?: string;
   description?: string;
 }) {
@@ -66,14 +67,17 @@ export function CashfreeMandateCheckout({
     setOpening(true);
     try {
       await loadCashfreeJs();
-      if (!window.Cashfree) throw new Error('Cashfree checkout unavailable');
+      if (!window.Cashfree) throw new Error('unavailable');
       const result = await window.Cashfree({ mode }).subscriptionsCheckout({
         subsSessionId: sessionId,
         redirectTarget: '_self',
       });
-      if (result?.error) throw new Error(result.error.message ?? 'Checkout failed to open');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Checkout failed to open');
+      if (result?.error) throw new Error('failed');
+    } catch {
+      // Cashfree's SDK messages aren't written for customers.
+      setError(
+        'The approval page didn’t open. Check your connection and try again. Nothing has been charged.',
+      );
       setOpening(false);
     }
   }, [mode, sessionId]);
@@ -85,25 +89,28 @@ export function CashfreeMandateCheckout({
     void open();
   }, [open]);
 
+  const busy = opening && !error;
   return (
-    <div className="max-w-[460px]">
-      <h1
-        className="text-[28px] m-0 font-medium tracking-tight text-ink"
-        style={{ fontFamily: theme.fontDisplay, lineHeight: 1.15 }}
-      >
-        {title}
-      </h1>
-      <p className="text-[14px] text-ink-mute mt-3 leading-relaxed">{description}</p>
-      {error && <div className="mt-4 text-[13px] text-danger">{error}</div>}
-      <button
+    <section className="rounded-[var(--radius-container)] border border-border bg-surface p-5 sm:p-6">
+      <h1 className="text-2xl font-semibold leading-tight text-ink">{title}</h1>
+      <p className="mt-2 text-base leading-relaxed text-ink-mute">{description}</p>
+      {busy ? (
+        <p role="status" className="mt-3 flex items-center gap-2 text-sm text-ink-mute">
+          <Spinner />
+          Opening Cashfree…
+        </p>
+      ) : null}
+      <FormError className="mt-4">{error}</FormError>
+      <Button
         type="button"
+        variant="accent"
+        size="lg"
+        className="mt-5 w-full sm:w-auto"
+        pending={busy}
         onClick={() => void open()}
-        disabled={opening && !error}
-        className="mt-6 px-5 py-2.5 text-white text-[13px] font-medium disabled:opacity-60"
-        style={{ background: theme.accent, borderRadius: theme.radius }}
       >
-        {opening && !error ? 'Opening Cashfree…' : 'Continue to approve'}
-      </button>
-    </div>
+        Continue to approve
+      </Button>
+    </section>
   );
 }

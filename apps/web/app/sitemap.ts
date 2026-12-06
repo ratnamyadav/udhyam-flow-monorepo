@@ -1,24 +1,37 @@
 import { env } from '@udyamflow/env/next';
 import type { MetadataRoute } from 'next';
 
-const BASE = env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com';
+const BASE = (env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com').replace(/\/+$/, '');
 
-// Marketing surfaces only. Tenant booking pages are noindex (per
-// generateMetadata in app/book/[orgSlug]/page.tsx).
+// Public marketing pages only. Tenant booking pages are noindex (see
+// generateMetadata in app/book/[orgSlug]/page.tsx); app, onboarding and
+// sign-in pages aren't useful search results.
+const PAGES: Array<{
+  path: string;
+  changeFrequency: MetadataRoute.Sitemap[number]['changeFrequency'];
+  priority: number;
+  updated: string;
+}> = [
+  { path: '/', changeFrequency: 'weekly', priority: 1, updated: '2026-12-06' },
+  { path: '/pricing', changeFrequency: 'monthly', priority: 0.8, updated: '2026-12-06' },
+  { path: '/sign-up', changeFrequency: 'yearly', priority: 0.6, updated: '2026-12-06' },
+  { path: '/support', changeFrequency: 'monthly', priority: 0.4, updated: '2026-12-06' },
+  { path: '/legal/privacy', changeFrequency: 'yearly', priority: 0.2, updated: '2026-11-25' },
+  { path: '/legal/terms', changeFrequency: 'yearly', priority: 0.2, updated: '2026-11-19' },
+  { path: '/legal/cancellation', changeFrequency: 'yearly', priority: 0.2, updated: '2026-12-06' },
+  {
+    path: '/legal/delete-account',
+    changeFrequency: 'yearly',
+    priority: 0.2,
+    updated: '2026-11-25',
+  },
+];
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const now = new Date();
-  return [
-    { url: `${BASE}/`, lastModified: now, changeFrequency: 'weekly', priority: 1 },
-    { url: `${BASE}/pricing`, lastModified: now, changeFrequency: 'monthly', priority: 0.8 },
-    { url: `${BASE}/sign-in`, lastModified: now, changeFrequency: 'monthly', priority: 0.3 },
-    { url: `${BASE}/sign-up`, lastModified: now, changeFrequency: 'monthly', priority: 0.7 },
-    { url: `${BASE}/support`, lastModified: now, changeFrequency: 'monthly', priority: 0.4 },
-    ...['privacy', 'terms', 'cancellation', 'delete-account'].map((page) => ({
-      url: `${BASE}/legal/${page}`,
-      lastModified: now,
-      changeFrequency: 'yearly' as const,
-      priority: 0.2,
-    })),
-  ];
+  return PAGES.map((p) => ({
+    url: `${BASE}${p.path === '/' ? '' : p.path}`,
+    lastModified: new Date(p.updated),
+    changeFrequency: p.changeFrequency,
+    priority: p.priority,
+  }));
 }

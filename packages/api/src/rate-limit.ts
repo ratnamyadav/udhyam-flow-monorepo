@@ -6,7 +6,7 @@
 import { TRPCError } from '@trpc/server';
 import { env } from './env';
 import { log } from './lib/log';
-import { RATE_LIMIT_TIMEOUT_MS } from './lib/timeouts';
+import { RATE_LIMIT_TIMEOUT_MS, timeoutSignal } from './lib/timeouts';
 
 type Bucket = { count: number; resetAt: number };
 const memoryBuckets = new Map<string, Bucket>();
@@ -27,7 +27,7 @@ async function takeUpstash(key: string, limit: number, windowSec: number): Promi
     ]),
     // A slow Upstash must not stall every public endpoint: give up quickly
     // and fall back to the per-instance store below.
-    signal: AbortSignal.timeout(RATE_LIMIT_TIMEOUT_MS),
+    signal: timeoutSignal(RATE_LIMIT_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`Upstash responded ${res.status}`);
   const [incrResult] = (await res.json()) as Array<{ result: number }>;

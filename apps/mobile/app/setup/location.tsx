@@ -1,11 +1,13 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { BookingPreview } from '@/components/booking-preview';
 import { SetupShell } from '@/components/setup-shell';
-import { Button, Chip, Field } from '@/components/ui';
+import { Text } from '@/components/text';
+import { Button, Card, Chip, ChipGroup, IconButton, TextField } from '@/components/ui';
 import { organization } from '@/lib/auth';
+import { formatZone } from '@/lib/format';
 import { haptic } from '@/lib/haptics';
 import {
   CURRENCIES,
@@ -18,7 +20,15 @@ import {
   timezoneOptions,
   useSetup,
 } from '@/lib/setup';
+import { colors } from '@/lib/theme';
 import { errorMessage, trpc, trpcErrorCode } from '@/lib/trpc';
+
+/** "Kolkata (India time)" — never the raw zone id. */
+function zoneLabel(zone: string) {
+  const friendly = formatZone(zone);
+  const city = timezoneCity(zone);
+  return friendly && friendly !== zone && friendly !== city ? `${city} (${friendly})` : city;
+}
 
 const MIN_NAME = 2;
 
@@ -126,40 +136,37 @@ export default function SetupLocationStep() {
     >
       <View className="gap-6">
         {state.locations.length > 0 ? (
-          <View className="bg-surface border border-border rounded-xl overflow-hidden">
+          <Card padded={false}>
             {state.locations.map((l, i) => (
               <View
                 key={l.key}
                 className={`flex-row items-center gap-3 px-4 py-3 ${i > 0 ? 'border-t border-border' : ''}`}
               >
-                <Feather name="map-pin" size={16} color="#5b574e" />
+                <Feather name="map-pin" size={18} color={colors.inkMute} />
                 <View className="flex-1">
-                  <Text className="text-sm font-medium text-ink">{l.name}</Text>
-                  <Text className="text-xs text-ink-mute">
+                  <Text className="text-base font-medium text-ink">{l.name}</Text>
+                  <Text className="text-sm text-ink-mute">
                     {[l.address, timezoneCity(l.timezone), l.currency].filter(Boolean).join(', ')}
                   </Text>
                 </View>
                 {created ? null : (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Remove ${l.name}`}
-                    hitSlop={10}
+                  <IconButton
+                    icon="x"
+                    label={`Remove ${l.name}`}
+                    color={colors.inkMute}
                     onPress={() =>
                       patch({ locations: state.locations.filter((x) => x.key !== l.key) })
                     }
-                    className="w-9 h-9 items-center justify-center rounded-full active:bg-surface-mute"
-                  >
-                    <Feather name="x" size={18} color="#5b574e" />
-                  </Pressable>
+                  />
                 )}
               </View>
             ))}
-          </View>
+          </Card>
         ) : null}
 
         {created ? null : (
           <>
-            <Field
+            <TextField
               label={state.locations.length > 0 ? 'Another location' : 'Location name'}
               value={name}
               onChangeText={setName}
@@ -167,8 +174,9 @@ export default function SetupLocationStep() {
               autoCapitalize="words"
               maxLength={120}
             />
-            <Field
-              label="Area or address (optional)"
+            <TextField
+              label="Area or address"
+              optional
               value={address}
               onChangeText={setAddress}
               placeholder="e.g. Hiranandani Gardens, Mumbai"
@@ -176,30 +184,29 @@ export default function SetupLocationStep() {
             />
 
             <View>
-              <Text className="text-[11px] uppercase tracking-wider text-ink-mute font-mono mb-1">
-                Timezone
-              </Text>
+              <Text className="text-sm font-medium text-ink mb-1.5">Time zone</Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Timezone ${timezone}. Change`}
+                accessibilityLabel={`Time zone ${zoneLabel(timezone)}. Change`}
                 accessibilityState={{ expanded: pickingZone }}
                 onPress={() => setPickingZone((v) => !v)}
-                className="flex-row items-center bg-surface border border-border rounded-md px-3 py-3 active:opacity-90"
+                className="min-h-12 flex-row items-center bg-surface border border-border-strong rounded-control px-3 py-3 active:opacity-90"
               >
-                <Text className="flex-1 text-base text-ink">{timezone}</Text>
+                <Text className="flex-1 text-base text-ink">{zoneLabel(timezone)}</Text>
                 <Text className="text-sm text-ink-mute mr-1">
                   {pickingZone ? 'Done' : 'Change'}
                 </Text>
                 <Feather
                   name={pickingZone ? 'chevron-up' : 'chevron-down'}
                   size={16}
-                  color="#5b574e"
+                  color={colors.inkMute}
                 />
               </Pressable>
               {pickingZone ? (
                 <View
                   accessibilityRole="radiogroup"
-                  className="bg-surface border border-border rounded-md mt-2 overflow-hidden"
+                  accessibilityLabel="Time zone"
+                  className="bg-surface border border-border rounded-control mt-2 overflow-hidden"
                 >
                   {zones.map((zone, i) => {
                     const on = zone === timezone;
@@ -214,16 +221,16 @@ export default function SetupLocationStep() {
                           setCurrency(defaultCurrencyFor(zone));
                           setPickingZone(false);
                         }}
-                        className={`flex-row items-center px-3 py-3 active:bg-surface-mute ${
+                        className={`min-h-11 flex-row items-center px-3 py-3 active:bg-surface-mute ${
                           i > 0 ? 'border-t border-border' : ''
                         }`}
                       >
                         <Text
-                          className={`flex-1 text-sm ${on ? 'text-ink font-medium' : 'text-ink'}`}
+                          className={`flex-1 text-base ${on ? 'text-ink font-semibold' : 'text-ink'}`}
                         >
-                          {zone}
+                          {zoneLabel(zone)}
                         </Text>
-                        {on ? <Feather name="check" size={16} color="#1a1815" /> : null}
+                        {on ? <Feather name="check" size={18} color={colors.ink} /> : null}
                       </Pressable>
                     );
                   })}
@@ -232,26 +239,20 @@ export default function SetupLocationStep() {
             </View>
 
             <View>
-              <Text className="text-[11px] uppercase tracking-wider text-ink-mute font-mono mb-2">
-                Currency
-              </Text>
-              <View accessibilityRole="radiogroup" className="flex-row gap-2">
+              <Text className="text-sm font-medium text-ink mb-1.5">Currency</Text>
+              <ChipGroup label="Currency">
                 {CURRENCIES.map((c) => (
                   <Chip
                     key={c}
                     label={c === 'INR' ? '₹ Rupee (INR)' : '$ Dollar (USD)'}
-                    on={currency === c}
+                    selected={currency === c}
                     onPress={() => setCurrency(c)}
                   />
                 ))}
-              </View>
+              </ChipGroup>
             </View>
 
-            <Button
-              label="Add another location"
-              icon={<Feather name="plus" size={16} color="#1a1815" />}
-              onPress={addAnother}
-            />
+            <Button label="Add another location" icon="plus" onPress={addAnother} />
           </>
         )}
       </View>

@@ -1,35 +1,47 @@
 'use client';
 
-import { type TenantTheme, tenantThemeStyle } from '@udyamflow/tokens';
-import { Input, Label } from '@udyamflow/ui';
+import { formatDuration, formatMoney, type TenantTheme } from '@udyamflow/tokens';
+import { Button, cn, Field, FormError, Input, Notice } from '@udyamflow/ui';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type BookingLayout,
   defaultHeadline,
   defaultIntro,
   professionFor,
+  wordingFor,
 } from '@/lib/booking-copy';
-import { withAlpha } from '@/lib/color';
+import { errorCode, errorMessage } from '@/lib/errors';
+import { composePhone, DIAL_CODES, defaultDialCode, phoneDigits, splitPhone } from '@/lib/phone';
+import { publicThemeStyle } from '@/lib/theme';
 import { addDaysYmd, ymdInZone } from '@/lib/timezones';
 import { trpc } from '@/lib/trpc/react';
-import { BookingSuccess } from './booking-success';
+import { HoldCountdown } from '../public/countdown';
+import { TenantMark } from '../public/tenant-mark';
+import {
+  type BookingDraft,
+  type HeldBooking,
+  markJustBooked,
+  readDraft,
+  writeDraft,
+} from './booking-draft';
+import { DateStrip, STRIP_DAYS } from './date-strip';
+import { dayLabel, dayNumberLabel, slotTime, weekdayLabel } from './format';
+import { RadioCard, RadioGroup } from './radio';
+import { DaySlots, type InitialSlots, type Slot } from './slot-grid';
 import { TimezoneHint } from './timezone-hint';
+import { TrustFooter } from './trust-footer';
 
-type Layout = BookingLayout;
+export type { InitialSlots, SlotQueryArgs } from './slot-grid';
+
 type Density = 'compact' | 'comfortable';
-
-// Keyboard focus ring in the tenant's accent (all interactive controls).
-const FOCUS =
-  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]';
-// Picker cards (location / service / resource) follow the density setting via
-// the --pad var set by [data-density] on the page root.
-const PICKER_PAD = 'calc(var(--pad, 14px) - 4px) var(--pad, 14px)';
 
 export type BookingLocation = {
   id: string;
   name: string;
   address: string | null;
   timezone: string;
+  currency?: string;
 };
 
 export type BookingResource = {
@@ -47,56 +59,45 @@ export type BookingService = {
   priceCents: number;
   currency: string;
   isOnline?: boolean;
+  /** A paid booking is charged online before it's confirmed (a gateway is set up). */
+  payOnline?: boolean;
   /** Empty = offered by every resource. */
   resourceIds: string[];
 };
 
-type Slot = { start: string; end: string; displayTime: string };
-type SelectedSlot = Slot & { date: string };
-
-export type SlotQueryArgs = {
+type DayCounts = { timezone: string; days: { date: string; count: number }[] };
+export type AvailabilityArgs = {
   orgSlug: string;
   locationId: string;
   resourceId: string;
   serviceId?: string;
-  date: string;
+  from: string;
+  days: number;
 };
-/** Slots the server already loaded for the default selection, so the page
- *  opens with times instead of a loading state. */
-export type InitialSlots = {
-  args: SlotQueryArgs;
-  data: { slots: Slot[]; timezone: string; date: string };
-};
+/** Free-time counts the server loaded for the opening selection. */
+export type InitialDays = { args: AvailabilityArgs; data: DayCounts };
 
-const sameSlotArgs = (a: SlotQueryArgs, b: SlotQueryArgs) =>
+type SelectedSlot = { start: string; end: string; date: string };
+type Errors = Partial<Record<'slot' | 'name' | 'phone' | 'email', string>>;
+
+// The server accepts bookings up to 90 days ahead (inclusive of today+90).
+const HORIZON_DAYS = 90;
+const CHUNK_DAYS = 42;
+const WEEK_COLUMNS = 5;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const sameAvailability = (a: AvailabilityArgs, b: AvailabilityArgs) =>
   a.orgSlug === b.orgSlug &&
   a.locationId === b.locationId &&
   a.resourceId === b.resourceId &&
   (a.serviceId ?? null) === (b.serviceId ?? null) &&
-  a.date === b.date;
+  a.from === b.from &&
+  a.days === b.days;
 
-// How many days customers can pick from, and how many columns the inline
-// "week" layout renders at once.
-const BOOKING_WINDOW_DAYS = 14;
-const WEEK_COLUMNS = 5;
-
-function priceFor(cents: number, currency: string) {
-  if (cents === 0) return 'Free';
-  try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(cents / 100);
-  } catch {
-    return `${currency} ${(cents / 100).toFixed(2)}`;
-  }
-}
-
-/** Calendar label for a YYYY-MM-DD string (already in the location's tz). */
-function dayLabel(ymd: string, opts: Intl.DateTimeFormatOptions) {
-  return new Date(`${ymd}T12:00:00.000Z`).toLocaleDateString([], { ...opts, timeZone: 'UTC' });
-}
-
-/** Full date for screen readers, e.g. "Tuesday, April 14". */
-function spokenDate(ymd: string) {
-  return dayLabel(ymd, { weekday: 'long', month: 'long', day: 'numeric' });
+function daysBetween(a: string, b: string) {
+  return Math.round(
+    (new Date(`${b}T12:00:00Z`).getTime() - new Date(`${a}T12:00:00Z`).getTime()) / 86_400_000,
+  );
 }
 
 export function BookingInterface({
@@ -112,13 +113,16 @@ export function BookingInterface({
   source,
   membershipId,
   initialSlots,
+  initialDays,
+  locale,
+  membershipsHref,
 }: {
   orgSlug: string;
   theme: TenantTheme;
   locations: BookingLocation[];
   resources: BookingResource[];
   services?: BookingService[];
-  layout: Layout;
+  layout: BookingLayout;
   density?: Density;
   /** Tenant's custom headline; null/blank = the profession's default. */
   headline?: string | null;
@@ -128,19 +132,20 @@ export function BookingInterface({
   source?: string;
   membershipId?: string;
   initialSlots?: InitialSlots | null;
+  initialDays?: InitialDays | null;
+  /** Visitor locale from the request, so server and client format alike. */
+  locale: string;
+  /** Link to the memberships page when the business sells any. */
+  membershipsHref?: string | null;
 }) {
-  const profession = professionFor(theme.profession);
-  const dense = density === 'compact';
-  const customHeadline = headline?.trim() || null;
-  const customIntro = intro?.trim() || null;
+  const router = useRouter();
   const utils = trpc.useUtils();
-  const benefit = trpc.membership.benefit.useQuery(
-    { orgSlug, subscriptionId: membershipId ?? '' },
-    { enabled: !!membershipId },
-  );
+  const profession = professionFor(theme.profession);
+  const words = wordingFor(profession);
+  const dense = density === 'compact';
 
-  // --- Location → resource → service selection -------------------------------
-  const [locationId, setLocationId] = useState<string | null>(locations[0]?.id ?? null);
+  // --- Selection --------------------------------------------------------------
+  const [locationId, setLocationId] = useState<string | null>(null);
   const location = locations.find((l) => l.id === locationId) ?? locations[0] ?? null;
   const timezone = location?.timezone ?? 'UTC';
 
@@ -151,7 +156,6 @@ export function BookingInterface({
   const [resourceId, setResourceId] = useState<string | null>(null);
   const resource = visibleResources.find((r) => r.id === resourceId) ?? visibleResources[0] ?? null;
 
-  // Only services this resource offers (empty resourceIds = offered by all).
   const eligibleServices = useMemo(
     () =>
       resource
@@ -160,105 +164,233 @@ export function BookingInterface({
     [services, resource],
   );
   const [serviceId, setServiceId] = useState<string | null>(null);
-  // Default to the first eligible service — the server requires one whenever
-  // the resource offers any.
+  // The server requires a service whenever the resource offers any.
   const service = eligibleServices.find((s) => s.id === serviceId) ?? eligibleServices[0] ?? null;
-  // A membership covers only its plan's services.
+
+  const benefit = trpc.membership.benefit.useQuery(
+    { orgSlug, subscriptionId: membershipId ?? '' },
+    { enabled: !!membershipId },
+  );
   const membershipCovers =
     !membershipId || (!!service && !!benefit.data?.serviceIds.includes(service.id));
 
-  // --- Date selection (in the location's timezone) ---------------------------
+  // --- Dates ------------------------------------------------------------------
   const today = ymdInZone(new Date(), timezone);
-  const days = useMemo(
-    () => Array.from({ length: BOOKING_WINDOW_DAYS }, (_, i) => addDaysYmd(today, i)),
-    [today],
+  const lastDay = addDaysYmd(today, HORIZON_DAYS);
+  const slotsEnabled = !!resource && !!location;
+  const baseArgs = {
+    orgSlug,
+    locationId: location?.id ?? '',
+    resourceId: resource?.id ?? '',
+    serviceId: service?.id,
+  };
+
+  // Availability in three chunks covering the horizon. The first always
+  // loads; later ones load when the strip shows them, or when the earlier
+  // chunks have no free day (to find "next available").
+  const chunkArgs = [0, 1, 2].map(
+    (k): AvailabilityArgs => ({
+      ...baseArgs,
+      from: addDaysYmd(today, k * CHUNK_DAYS),
+      days: k < 2 ? CHUNK_DAYS : HORIZON_DAYS - 2 * CHUNK_DAYS + 1,
+    }),
   );
+  const [windowState, setWindowState] = useState<string | null>(null);
   const [pickedDate, setPickedDate] = useState<string | null>(null);
-  const date = pickedDate && days.includes(pickedDate) ? pickedDate : today;
 
-  const [selected, setSelected] = useState<SelectedSlot | null>(null);
-  const [customerName, setCustomerName] = useState('');
-  const [customerEmail, setCustomerEmail] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
-  const [redirecting, setRedirecting] = useState(false);
-  const [heldBookingId, setHeldBookingId] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<{
-    referenceCode: string;
-    displayTime: string;
-    customerName: string;
-    resourceName: string;
-    meetingUrl: string | null;
-  } | null>(null);
-
-  // A held booking belongs to the slot it was made for: picking another
-  // slot, service, resource, location or date starts a new booking.
-  function clearSelection() {
-    setSelected(null);
-    setFormError(null);
-    setHeldBookingId(null);
-  }
-
-  const createCheckout = trpc.payment.createCheckout.useMutation();
-  const create = trpc.booking.create.useMutation({
-    onSuccess: async (res, vars) => {
-      if (res.requiresPayment) {
-        setHeldBookingId(res.id);
-        // Paid service with a gateway configured — the slot is held while the
-        // customer pays. Never show "You're booked" before payment lands.
-        setRedirecting(true);
-        try {
-          const checkout = await createCheckout.mutateAsync({ bookingId: res.id });
-          window.location.assign(checkout.redirectUrl);
-        } catch (err) {
-          setRedirecting(false);
-          setFormError(
-            err instanceof Error && err.message
-              ? `Couldn't start payment: ${err.message}`
-              : "Couldn't start payment. Please try again.",
-          );
-          utils.booking.listSlots.invalidate();
-        }
-        return;
-      }
-      if (res.status !== 'confirmed') {
-        setFormError('Your booking could not be confirmed. Please try again.');
-        return;
-      }
-      const when = selected
-        ? `${dayLabel(selected.date, { weekday: 'short', month: 'short', day: 'numeric' })}, ${selected.displayTime}`
-        : '';
-      setConfirmation({
-        referenceCode: res.referenceCode,
-        displayTime: when,
-        customerName: vars.customerName,
-        resourceName: resource?.name ?? '',
-        meetingUrl: res.meetingUrl,
-      });
-      utils.booking.listSlots.invalidate();
-      setSelected(null);
-      setCustomerName('');
-      setCustomerEmail('');
-      setCustomerPhone('');
-    },
-    onError: (err) => {
-      setFormError(err.message || 'Could not complete the booking.');
-      if (err.data?.code === 'CONFLICT') {
-        // Someone else grabbed it — refresh availability and drop the pick.
-        setSelected(null);
-        utils.booking.listSlots.invalidate();
-      }
-    },
+  const hasFree = (d?: DayCounts) => !!d?.days.some((x) => x.count > 0);
+  const chunkFor = (ymd: string) => Math.min(2, Math.floor(daysBetween(today, ymd) / CHUNK_DAYS));
+  const availOpts = (k: number) => ({
+    staleTime: 60_000,
+    initialData:
+      k === 0 && initialDays && sameAvailability(initialDays.args, chunkArgs[0]!)
+        ? initialDays.data
+        : undefined,
   });
+  const c0 = trpc.booking.availableDays.useQuery(chunkArgs[0]!, {
+    ...availOpts(0),
+    enabled: slotsEnabled,
+  });
+  const provisionalDate = pickedDate ?? today;
+  const provisionalWindow = windowState ?? provisionalDate;
+  const wantChunk = (k: number) =>
+    chunkFor(provisionalWindow) === k ||
+    chunkFor(addDaysYmd(provisionalWindow, STRIP_DAYS - 1)) === k ||
+    chunkFor(provisionalDate) === k;
+  const c1 = trpc.booking.availableDays.useQuery(chunkArgs[1]!, {
+    ...availOpts(1),
+    enabled: slotsEnabled && (wantChunk(1) || (!!c0.data && !hasFree(c0.data))),
+  });
+  const c2 = trpc.booking.availableDays.useQuery(chunkArgs[2]!, {
+    ...availOpts(2),
+    enabled:
+      slotsEnabled &&
+      (wantChunk(2) || (!!c0.data && !hasFree(c0.data) && !!c1.data && !hasFree(c1.data))),
+  });
+  const counts = useMemo(() => {
+    if (!c0.data) return undefined;
+    const m = new Map<string, number>();
+    for (const c of [c0.data, c1.data, c2.data])
+      for (const d of c?.days ?? []) m.set(d.date, d.count);
+    return m;
+  }, [c0.data, c1.data, c2.data]);
+  const firstFree = useMemo(() => {
+    if (!counts) return null;
+    return [...counts.entries()].sort().find(([, n]) => n > 0)?.[0] ?? null;
+  }, [counts]);
+  const searchedAll = !!c0.data && !!c1.data && !!c2.data;
+  const nothingFree = searchedAll && !firstFree;
 
-  function selectSlot(s: Slot, slotDate: string) {
-    if (selected?.start !== s.start) setHeldBookingId(null);
-    setSelected({ ...s, date: slotDate });
+  // Until the customer picks a day, open on the first day with free times.
+  const date = pickedDate ?? firstFree ?? today;
+  const alignedWindow = addDaysYmd(
+    today,
+    Math.floor(daysBetween(today, date) / STRIP_DAYS) * STRIP_DAYS,
+  );
+  const windowStart = windowState ?? alignedWindow;
+  const nextFreeAfter = (ymd: string) =>
+    counts ? ([...counts.entries()].sort().find(([d, n]) => d > ymd && n > 0)?.[0] ?? null) : null;
+
+  // --- Customer + booking state -------------------------------------------------
+  const [selected, setSelected] = useState<SelectedSlot | null>(null);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const defaultDial = defaultDialCode(location?.currency ?? services[0]?.currency, timezone);
+  const [dialCode, setDialCode] = useState<string | null>(null);
+  const dial = dialCode ?? defaultDial;
+  const [phone, setPhone] = useState('');
+  const [errors, setErrors] = useState<Errors>({});
+  const [submitted, setSubmitted] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [redirecting, setRedirecting] = useState(false);
+  const [held, setHeld] = useState<HeldBooking | null>(null);
+  const [restored, setRestored] = useState(false);
+
+  const nameRef = useRef<HTMLInputElement>(null);
+  const phoneRef = useRef<HTMLInputElement>(null);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const timesRef = useRef<HTMLDivElement>(null);
+
+  // Restore picks, details and a held booking after a refresh or Back from
+  // the payment page. Runs once after hydration so the server HTML matches.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: restore once on mount
+  useEffect(() => {
+    const d = readDraft(orgSlug);
+    if (d) {
+      if (d.locationId && locations.some((l) => l.id === d.locationId)) setLocationId(d.locationId);
+      if (d.resourceId && resources.some((r) => r.id === d.resourceId)) setResourceId(d.resourceId);
+      if (d.serviceId && services.some((s) => s.id === d.serviceId)) setServiceId(d.serviceId);
+      if (d.date) setPickedDate(d.date);
+      if (d.slot && new Date(d.slot.start).getTime() > Date.now()) setSelected(d.slot);
+      setName(d.name);
+      setEmail(d.email);
+      if (d.dialCode) setDialCode(d.dialCode);
+      setPhone(d.phone);
+      if (d.held && (!d.held.expiresAt || new Date(d.held.expiresAt).getTime() > Date.now())) {
+        setHeld(d.held);
+      }
+    }
+    setRestored(true);
+  }, []);
+
+  const draft = useCallback(
+    (over: Partial<BookingDraft> = {}): Omit<BookingDraft, 'v' | 'savedAt'> => ({
+      locationId,
+      resourceId,
+      serviceId,
+      date: pickedDate,
+      slot: selected,
+      name,
+      email,
+      dialCode: dial,
+      phone,
+      held,
+      ...over,
+    }),
+    [locationId, resourceId, serviceId, pickedDate, selected, name, email, dial, phone, held],
+  );
+  useEffect(() => {
+    if (restored) writeDraft(orgSlug, draft());
+  }, [restored, orgSlug, draft]);
+
+  // A restored hold: confirm it's still waiting for payment.
+  const heldStatus = trpc.booking.publicStatus.useQuery(
+    { bookingId: held?.id ?? '' },
+    { enabled: !!held, retry: false, refetchOnWindowFocus: true },
+  );
+  useEffect(() => {
+    const s = heldStatus.data;
+    if (!held || !s) return;
+    if (s.status === 'confirmed' || s.status === 'completed') {
+      router.replace(`/book/${orgSlug}/confirmation?booking=${encodeURIComponent(held.id)}`);
+    } else if (s.status !== 'pending_payment') {
+      setHeld(null);
+      setNotice('The hold on your time ended before payment went through. Pick a time again.');
+    }
+  }, [heldStatus.data, held, orgSlug, router]);
+  const holdUntil = heldStatus.data?.holdExpiresAt ?? held?.expiresAt ?? null;
+
+  // Back from the gateway restores this page from the back/forward cache
+  // with "Opening payment…" still showing; reset it.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setRedirecting(false);
+    };
+    window.addEventListener('pageshow', onShow);
+    return () => window.removeEventListener('pageshow', onShow);
+  }, []);
+
+  const clearHoldAndSlot = () => {
+    setSelected(null);
+    setHeld(null);
     setFormError(null);
-    create.reset();
-  }
+    setErrors((e) => ({ ...e, slot: undefined }));
+  };
 
-  async function retryHeldCheckout(bookingId: string) {
+  // --- Validation ---------------------------------------------------------------
+  const validate = (): Errors => {
+    const e: Errors = {};
+    if (!selected && !held) e.slot = 'Pick a time.';
+    if (name.trim().length < 2) e.name = 'Enter your name.';
+    const mail = email.trim();
+    const digits = phoneDigits(phone);
+    if (!mail && digits === 0) {
+      e.phone = `Add a phone number or email so ${theme.name} can reach you.`;
+    } else {
+      if (digits > 0 && digits < 6) e.phone = 'Check the phone number — it looks too short.';
+      if (mail && !EMAIL_RE.test(mail))
+        e.email = 'Check the email — it should look like name@example.com.';
+    }
+    return e;
+  };
+  // After the first failed submit, errors clear as the customer fixes them.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: validate reads the same state
+  useEffect(() => {
+    if (submitted) setErrors(validate());
+  }, [submitted, selected, held, name, email, phone]);
+
+  const focusFirstError = (e: Errors) => {
+    if (e.slot) {
+      const target =
+        timesRef.current?.querySelector<HTMLElement>('[role="radio"][tabindex="0"]') ??
+        timesRef.current?.querySelector<HTMLElement>('button') ??
+        timesRef.current;
+      timesRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      target?.focus({ preventScroll: true });
+    } else if (e.name) nameRef.current?.focus();
+    else if (e.phone) phoneRef.current?.focus();
+    else if (e.email) emailRef.current?.focus();
+  };
+
+  // --- Mutations ----------------------------------------------------------------
+  const createCheckout = trpc.payment.createCheckout.useMutation();
+  const invalidateAvailability = () => {
+    void utils.booking.listSlots.invalidate();
+    void utils.booking.availableDays.invalidate();
+  };
+
+  async function startCheckout(bookingId: string) {
     setFormError(null);
     setRedirecting(true);
     try {
@@ -266,45 +398,95 @@ export function BookingInterface({
       window.location.assign(checkout.redirectUrl);
     } catch (err) {
       setRedirecting(false);
-      const code = (err as { data?: { code?: string } } | null)?.data?.code;
-      // The hold lapsed or the booking moved on: drop it and re-pick.
+      const code = errorCode(err);
       if (code === 'PRECONDITION_FAILED' || code === 'NOT_FOUND') {
-        setHeldBookingId(null);
+        // The hold lapsed or the booking moved on: start over.
+        setHeld(null);
         setSelected(null);
-        utils.booking.listSlots.invalidate();
+        invalidateAvailability();
+        setFormError('The hold on your time ended before payment. Pick a time again.');
+        return;
       }
       setFormError(
-        err instanceof Error && err.message
-          ? `Couldn't start payment: ${err.message}`
-          : "Couldn't start payment. Please try again.",
+        `The payment page didn't open. ${errorMessage(err, 'Try again in a moment.')} Your time is still held.`,
       );
     }
   }
 
-  function submit() {
-    if (heldBookingId) {
-      void retryHeldCheckout(heldBookingId);
+  const create = trpc.booking.create.useMutation({
+    onSuccess: async (res, vars) => {
+      markJustBooked(res.id);
+      if (res.requiresPayment) {
+        const h: HeldBooking = {
+          id: res.id,
+          slotStart: vars.slotStart,
+          slotEnd: vars.slotEnd ?? vars.slotStart,
+          expiresAt: res.holdExpiresAt ? new Date(res.holdExpiresAt).toISOString() : null,
+        };
+        setHeld(h);
+        // Save before leaving: the effect may not run before the redirect.
+        writeDraft(orgSlug, draft({ held: h, slot: null }));
+        setSelected(null);
+        await startCheckout(res.id);
+        return;
+      }
+      // Free / pay-at-venue / membership: confirmed now. Keep the details
+      // for "Book another", drop the picks.
+      writeDraft(orgSlug, draft({ held: null, slot: null, date: null }));
+      router.push(`/book/${orgSlug}/confirmation?booking=${encodeURIComponent(res.id)}`);
+    },
+    onError: (err) => {
+      if (err.data?.code === 'CONFLICT') {
+        setSelected(null);
+        invalidateAvailability();
+        setErrors((e) => ({ ...e, slot: 'Someone just booked that time. Pick another.' }));
+        setTimeout(() => focusFirstError({ slot: 'x' }), 50);
+        return;
+      }
+      const zod = (
+        err.data as { zodError?: { fieldErrors?: Record<string, string[]> } } | undefined
+      )?.zodError?.fieldErrors;
+      if (zod?.customerPhone?.[0]) {
+        setErrors((e) => ({ ...e, phone: zod.customerPhone![0] }));
+        phoneRef.current?.focus();
+        return;
+      }
+      setFormError(errorMessage(err, "The booking didn't go through. Try again."));
+    },
+  });
+
+  function onSubmit(ev: React.FormEvent) {
+    ev.preventDefault();
+    setFormError(null);
+    setNotice(null);
+    if (held) {
+      void startCheckout(held.id);
+      return;
+    }
+    const e = validate();
+    setSubmitted(true);
+    setErrors(e);
+    if (Object.values(e).some(Boolean)) {
+      focusFirstError(e);
       return;
     }
     if (!selected || !resource || !location) return;
-    if (eligibleServices.length > 0 && !service) {
-      setFormError('Please choose a service.');
+    if (membershipId && !(benefit.data && membershipCovers)) {
+      setFormError(
+        benefit.isLoading
+          ? 'Still checking your membership. Try again in a moment.'
+          : `Your membership doesn't cover this. Pick a covered service, or book without the membership.`,
+      );
       return;
     }
-    const email = customerEmail.trim();
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setFormError('Enter a valid email address, or leave it empty.');
-      return;
-    }
-    setFormError(null);
     create.mutate({
       orgSlug,
       resourceId: resource.id,
       locationId: location.id,
       serviceId: service?.id,
-      customerName: customerName.trim(),
-      customerEmail: customerEmail.trim() || undefined,
-      customerPhone: customerPhone.trim() || undefined,
+      customerName: name.trim(),
+      customerEmail: email.trim() || undefined,
+      customerPhone: composePhone(dial, phone) || undefined,
       slotStart: selected.start,
       slotEnd: selected.end,
       source,
@@ -312,407 +494,509 @@ export function BookingInterface({
     });
   }
 
-  const LocationPicker =
-    locations.length > 1 ? (
-      <div className="mb-5">
-        <div
-          id="booking-location-label"
-          className="text-[10px] uppercase tracking-wider text-ink-soft font-mono mb-2"
-        >
-          Location
-        </div>
-        <fieldset
-          aria-labelledby="booking-location-label"
-          className="min-w-0 flex flex-wrap"
-          style={{ gap: 'var(--gap, 8px)' }}
-        >
-          {locations.map((l) => {
-            const sel = l.id === location?.id;
-            return (
-              <button
-                key={l.id}
-                type="button"
-                aria-pressed={sel}
-                onClick={() => {
-                  setLocationId(l.id);
-                  setResourceId(null);
-                  setServiceId(null);
-                  setPickedDate(null);
-                  clearSelection();
-                }}
-                className={`max-w-full min-w-0 border rounded-md text-left transition-colors break-words ${FOCUS}`}
-                style={{
-                  padding: PICKER_PAD,
-                  borderColor: sel ? theme.accent : 'var(--color-border)',
-                  background: sel ? withAlpha(theme.accent, '10') : 'var(--color-surface)',
-                }}
-              >
-                <div className="text-[13px] font-medium text-ink">{l.name}</div>
-                {l.address && <div className="text-[11px] text-ink-mute">{l.address}</div>}
-              </button>
-            );
-          })}
-        </fieldset>
-      </div>
-    ) : null;
+  // --- Derived copy -------------------------------------------------------------
+  const busy = create.isPending || redirecting;
+  const price = service && service.priceCents > 0 ? service.priceCents : 0;
+  const priceText = service ? formatMoney(price, service.currency, { free: 'Free' }) : null;
+  const payNow = !membershipId && price > 0 && !!service?.payOnline;
+  const ctaLabel = redirecting
+    ? 'Opening payment…'
+    : held
+      ? 'Resume payment'
+      : membershipId
+        ? 'Book with membership'
+        : payNow
+          ? `Continue to pay ${priceText}`
+          : 'Confirm booking';
+  const priceNote = membershipId
+    ? 'Covered by your membership'
+    : !service || price === 0
+      ? priceText
+      : payNow
+        ? `${priceText}, paid online to confirm`
+        : `${priceText}, pay at ${theme.name}`;
+  const pickedStart = held?.slotStart ?? selected?.start ?? null;
+  const whenText = pickedStart
+    ? `${dayLabel(held ? ymdInZone(new Date(held.slotStart), timezone) : selected!.date, locale)}, ${slotTime(pickedStart, timezone, locale)}`
+    : null;
 
-  // Service picker — only renders if this resource offers any service.
-  const ServicePicker =
-    eligibleServices.length > 0 ? (
-      <div className="mb-5">
-        <div
-          id="booking-service-label"
-          className="text-[10px] uppercase tracking-wider text-ink-soft font-mono mb-2"
-        >
-          Service
-        </div>
-        <fieldset
-          aria-labelledby="booking-service-label"
-          className="min-w-0 grid grid-cols-1 sm:grid-cols-2"
-          style={{ gap: 'var(--gap, 8px)' }}
-        >
-          {eligibleServices.map((s) => {
-            const sel = service?.id === s.id;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                aria-pressed={sel}
-                onClick={() => {
-                  setServiceId(s.id);
-                  clearSelection();
-                }}
-                className={`min-w-0 border rounded-md text-left transition-colors break-words ${FOCUS}`}
-                style={{
-                  padding: PICKER_PAD,
-                  borderColor: sel ? theme.accent : 'var(--color-border)',
-                  background: sel ? withAlpha(theme.accent, '10') : 'var(--color-surface)',
-                }}
-              >
-                <div className="text-[13px] font-medium text-ink">{s.name}</div>
-                <div className="text-[11px] text-ink-mute font-mono">
-                  {s.durationMin} min · {priceFor(s.priceCents, s.currency)}
-                  {s.isOnline && ' · Online'}
-                </div>
-              </button>
-            );
-          })}
-        </fieldset>
-      </div>
-    ) : null;
-
-  const slotArgs = {
-    orgSlug,
-    locationId: location?.id ?? '',
-    resourceId: resource?.id ?? '',
-    serviceId: service?.id,
+  const selectSlot = (s: Slot, d: string) => {
+    setHeld(null);
+    setNotice(null);
+    setFormError(null);
+    setSelected({ start: s.start, end: s.end, date: d });
   };
-  const slotsEnabled = !!resource && !!location;
+  const resetFrom = (level: 'location' | 'resource' | 'service' | 'date') => {
+    if (level === 'location') setResourceId(null);
+    if (level === 'location' || level === 'resource') setServiceId(null);
+    if (level !== 'date') {
+      setPickedDate(null);
+      setWindowState(null);
+    }
+    setSelected(null);
+    setHeld(null);
+  };
 
-  const DatePicker = (
-    <DateStrip
-      days={days}
-      date={date}
-      today={today}
-      theme={theme}
-      onPick={(d) => {
-        setPickedDate(d);
-        clearSelection();
-      }}
-      onPrefetch={(d) => {
-        if (slotsEnabled) void utils.booking.listSlots.prefetch({ ...slotArgs, date: d });
-      }}
-    />
+  // --- Not taking bookings yet --------------------------------------------------
+  const bookable = locations.some((l) => resources.some((r) => r.locationId === l.id));
+  const rootStyle = publicThemeStyle(theme);
+
+  const Brand = (
+    <div className="flex min-w-0 items-center gap-3">
+      <TenantMark theme={theme} />
+      <div className="min-w-0 break-words">
+        <p className="font-display text-lg font-semibold leading-tight text-ink">{theme.name}</p>
+        {location?.name ? <p className="text-sm text-ink-mute">{location.name}</p> : null}
+      </div>
+    </div>
   );
 
-  const canSubmit =
-    !!selected &&
-    customerName.trim().length >= 2 &&
-    (eligibleServices.length === 0 || !!service) &&
-    !create.isPending &&
-    !redirecting &&
-    (!membershipId || (!!benefit.data && membershipCovers));
-  // Tenant vars + density + body font on the page root so every child
-  // (including BookingSuccess) reads var(--accent-fg), var(--pad), etc.
-  const rootProps = {
-    'data-density': density,
-    style: { ...tenantThemeStyle(theme), fontFamily: 'var(--tenant-font-ui)' } as React.CSSProperties,
-  };
-  const dateHeading = `${date === today ? 'Today' : dayLabel(date, { weekday: 'long', month: 'short', day: 'numeric' })} · ${timezone}`;
-
-  // Early-out success state — replaces the whole interface.
-  if (confirmation) {
+  if (!bookable) {
     return (
-      <div
-        className={`bg-bg min-h-dvh md:min-h-[860px] px-4 py-8 sm:p-6 ${dense ? 'md:p-8' : 'md:p-12'}`}
-        {...rootProps}
-      >
-        <BookingSuccess
-          theme={theme}
-          referenceCode={confirmation.referenceCode}
-          customerName={confirmation.customerName}
-          displayTime={confirmation.displayTime}
-          resourceName={confirmation.resourceName}
-          timezone={timezone}
-          meetingUrl={confirmation.meetingUrl}
-        />
+      <div className="min-h-dvh bg-bg" style={rootStyle} data-density={density}>
+        <main id="main" className="mx-auto max-w-[560px] px-4 py-8 sm:py-14">
+          {Brand}
+          <h1 className="mt-8 text-2xl font-semibold leading-tight text-ink sm:text-3xl">
+            Not taking online bookings yet
+          </h1>
+          <p className="mt-3 text-base text-ink-mute">
+            {theme.name} hasn’t opened online booking. Check back soon
+            {locations[0]?.address ? ', or visit them in person.' : '.'}
+          </p>
+          <TrustFooter
+            className="mt-8"
+            businessName={theme.name}
+            address={locations[0]?.address}
+            membershipsHref={membershipsHref}
+          />
+        </main>
       </div>
     );
   }
 
-  const Header = (
-    <div className="flex items-center gap-2.5">
-      <div
-        className="w-10 h-10 grid place-items-center text-sm font-semibold overflow-hidden shrink-0"
-        style={{
-          background: theme.logoUrl ? 'var(--color-surface)' : theme.accent,
-          color: 'var(--accent-fg)',
-          borderRadius: theme.radius,
-        }}
-      >
-        {theme.logoUrl ? (
-          // Tenant logos live on external object storage, not local assets.
-          <img src={theme.logoUrl} alt="" className="w-full h-full object-contain" />
-        ) : (
-          <span aria-hidden>{theme.logo}</span>
-        )}
-      </div>
-      <div className="min-w-0 break-words">
-        <div
-          className="text-[15px] font-semibold text-ink"
-          style={{ fontFamily: 'var(--tenant-font-display)' }}
+  // --- Sections -----------------------------------------------------------------
+  const customHeadline = headline?.trim() || null;
+  const customIntro = intro?.trim() || null;
+  const Title = (
+    <>
+      <h1 className="text-2xl font-semibold leading-tight text-ink break-words sm:text-3xl">
+        {customHeadline ??
+          defaultHeadline(profession, visibleResources.length === 1 ? resource?.name : null)}
+      </h1>
+      <p className="mt-2 max-w-[56ch] whitespace-pre-line text-base leading-relaxed text-ink-mute break-words">
+        {customIntro ?? defaultIntro(profession)}
+      </p>
+    </>
+  );
+
+  const sectionTitle = (id: string, text: string) => (
+    <h2 id={id} className="mb-2 text-base font-semibold text-ink">
+      {text}
+    </h2>
+  );
+
+  const LocationPicker =
+    locations.length > 1 ? (
+      <section className="min-w-0">
+        {sectionTitle('bk-location', 'Location')}
+        <RadioGroup
+          labelledBy="bk-location"
+          className="grid grid-cols-1 gap-[var(--gap,8px)] sm:grid-cols-2"
         >
-          {theme.name}
+          {locations.map((l, i) => (
+            <RadioCard
+              key={l.id}
+              checked={l.id === location?.id}
+              tabbable={l.id === location?.id || (!location && i === 0)}
+              onSelect={() => {
+                if (l.id === location?.id) return;
+                setLocationId(l.id);
+                resetFrom('location');
+              }}
+            >
+              <span className="block text-sm font-medium text-ink">{l.name}</span>
+              {l.address ? <span className="block text-sm text-ink-mute">{l.address}</span> : null}
+            </RadioCard>
+          ))}
+        </RadioGroup>
+      </section>
+    ) : null;
+
+  const PersonPicker = (cols: string) =>
+    visibleResources.length > 1 ? (
+      <section className="min-w-0">
+        {sectionTitle('bk-person', profession.resourceLabel)}
+        <RadioGroup labelledBy="bk-person" className={cn('grid gap-[var(--gap,8px)]', cols)}>
+          {visibleResources.map((r) => (
+            <RadioCard
+              key={r.id}
+              checked={r.id === resource?.id}
+              tabbable={r.id === resource?.id}
+              onSelect={() => {
+                if (r.id === resource?.id) return;
+                setResourceId(r.id);
+                resetFrom('resource');
+              }}
+            >
+              <span className="flex items-center gap-3">
+                <span
+                  aria-hidden
+                  className="grid size-9 shrink-0 place-items-center rounded-[var(--radius-control)] bg-surface-mute text-xs font-semibold text-ink-mute"
+                >
+                  {r.avatar ?? r.name.slice(0, 2).toUpperCase()}
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium text-ink">{r.name}</span>
+                  {r.title ? <span className="block text-sm text-ink-mute">{r.title}</span> : null}
+                </span>
+              </span>
+            </RadioCard>
+          ))}
+        </RadioGroup>
+      </section>
+    ) : resource ? (
+      <section className="min-w-0">
+        {sectionTitle('bk-person', profession.resourceLabel)}
+        <p className="text-sm text-ink">
+          <span className="font-medium">{resource.name}</span>
+          {resource.title ? <span className="text-ink-mute"> · {resource.title}</span> : null}
+        </p>
+      </section>
+    ) : null;
+
+  const ServicePicker =
+    eligibleServices.length > 0 ? (
+      <section className="min-w-0">
+        {sectionTitle('bk-service', 'Service')}
+        <RadioGroup
+          labelledBy="bk-service"
+          className="grid grid-cols-1 gap-[var(--gap,8px)] sm:grid-cols-2"
+        >
+          {eligibleServices.map((s) => (
+            <RadioCard
+              key={s.id}
+              checked={s.id === service?.id}
+              tabbable={s.id === service?.id}
+              onSelect={() => {
+                if (s.id === service?.id) return;
+                setServiceId(s.id);
+                resetFrom('service');
+              }}
+            >
+              <span className="block text-sm font-medium text-ink">{s.name}</span>
+              <span className="block text-sm text-ink-mute tabular-nums">
+                {formatDuration(s.durationMin)},{' '}
+                {formatMoney(s.priceCents, s.currency, { free: 'free' })}
+                {s.isOnline ? ', online' : ''}
+              </span>
+            </RadioCard>
+          ))}
+        </RadioGroup>
+      </section>
+    ) : null;
+
+  const DateSection = (
+    <section className="min-w-0">
+      <DateStrip
+        labelId="bk-date"
+        today={today}
+        lastDay={lastDay}
+        windowStart={windowStart}
+        onWindowChange={setWindowState}
+        date={date}
+        onPick={(d) => {
+          setPickedDate(d);
+          if (selected && selected.date !== d) setSelected(null);
+        }}
+        counts={counts}
+        locale={locale}
+        onPrefetch={(d) => {
+          if (slotsEnabled) void utils.booking.listSlots.prefetch({ ...baseArgs, date: d });
+        }}
+      />
+      <TimezoneHint timezone={timezone} locale={locale} className="mt-2" />
+    </section>
+  );
+
+  const emptyDay = (day: string, compact?: boolean) => {
+    const next = nextFreeAfter(day);
+    if (compact) return <p className="py-2 text-sm text-ink-soft">No free times</p>;
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-control)] border border-dashed border-border-strong px-4 py-3">
+        <p className="text-sm text-ink-mute">
+          {nothingFree
+            ? `No free times in the next three months. Contact ${theme.name} to book.`
+            : `No free times on ${dayLabel(day, locale)}.`}
+        </p>
+        {next ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setPickedDate(next);
+              setWindowState(null);
+            }}
+          >
+            Next available: {dayLabel(next, locale)}
+          </Button>
+        ) : null}
+      </div>
+    );
+  };
+
+  const timesError = errors.slot ? (
+    <p id="bk-times-error" className="mt-2 text-sm font-medium text-danger">
+      {errors.slot}
+    </p>
+  ) : null;
+
+  const TimesSection = (
+    <section className="min-w-0" ref={timesRef} tabIndex={-1} aria-labelledby="bk-times">
+      {sectionTitle('bk-times', `Time, ${dayLabel(date, locale)}`)}
+      <DaySlots
+        args={{ ...baseArgs, date }}
+        enabled={slotsEnabled}
+        initialSlots={initialSlots}
+        selectedStart={selected?.start ?? null}
+        onSelect={(s) => selectSlot(s, date)}
+        timezone={timezone}
+        locale={locale}
+        gridClassName="grid-cols-3 sm:grid-cols-4"
+        empty={emptyDay(date)}
+        invalid={!!errors.slot}
+        describedBy={errors.slot ? 'bk-times-error' : undefined}
+      />
+      {timesError}
+    </section>
+  );
+
+  // Inline layout: one column per day from the picked date (phones: one).
+  const weekDays = Array.from({ length: WEEK_COLUMNS }, (_, i) => addDaysYmd(date, i)).filter(
+    (d) => d <= lastDay,
+  );
+  const WeekSection = (
+    <section className="min-w-0" ref={timesRef} tabIndex={-1} aria-labelledby="bk-times">
+      {sectionTitle('bk-times', 'Time')}
+      <div
+        className="grid grid-cols-1 gap-[var(--gap,12px)] md:grid-cols-[repeat(var(--week-cols),minmax(0,1fr))]"
+        style={{ '--week-cols': String(weekDays.length) } as React.CSSProperties}
+      >
+        {weekDays.map((d, i) => (
+          <div key={d} className={i === 0 ? 'min-w-0' : 'hidden min-w-0 md:block'}>
+            <h3 className="mb-2 text-sm font-medium text-ink">
+              {d === today ? 'Today' : weekdayLabel(d, locale)}{' '}
+              <span className="font-normal text-ink-mute tabular-nums">
+                {dayNumberLabel(d, locale)}
+              </span>
+            </h3>
+            <DaySlots
+              args={{ ...baseArgs, date: d }}
+              enabled={slotsEnabled}
+              initialSlots={initialSlots}
+              selectedStart={selected?.start ?? null}
+              onSelect={(s) => selectSlot(s, d)}
+              timezone={timezone}
+              locale={locale}
+              gridClassName="grid-cols-3 sm:grid-cols-4 md:grid-cols-1"
+              skeletonCount={4}
+              empty={emptyDay(d, i !== 0)}
+              invalid={!!errors.slot}
+              describedBy={errors.slot ? 'bk-times-error' : undefined}
+            />
+          </div>
+        ))}
+      </div>
+      {timesError}
+    </section>
+  );
+
+  const membershipNote = membershipId ? (
+    <Notice
+      tone={benefit.data && membershipCovers ? 'success' : 'neutral'}
+      title={benefit.data?.planName ?? 'Membership'}
+    >
+      {benefit.data
+        ? membershipCovers
+          ? `${benefit.data.remaining == null ? 'Unlimited sessions' : `${benefit.data.remaining} session${benefit.data.remaining === 1 ? '' : 's'} left`} this cycle. This booking uses one. Use the email or phone number on your membership.`
+          : `Your membership doesn't include ${service?.name ?? 'this'}. Pick a covered service, or book without the membership.`
+        : benefit.isLoading
+          ? 'Checking your membership…'
+          : 'There are no membership sessions available right now. You can still book and pay separately.'}
+    </Notice>
+  ) : null;
+
+  const DetailsSection = (
+    <section className="min-w-0" aria-labelledby="bk-details">
+      {sectionTitle('bk-details', 'Your details')}
+      <div className="grid gap-3">
+        <Field label="Name" error={errors.name} required>
+          <Input
+            ref={nameRef}
+            autoComplete="name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field
+            label="Phone"
+            error={errors.phone}
+            hint={errors.phone ? undefined : 'Phone or email — we need one to confirm.'}
+          >
+            <PhoneInput
+              inputRef={phoneRef}
+              dial={dial}
+              onDial={setDialCode}
+              value={phone}
+              onChange={setPhone}
+            />
+          </Field>
+          <Field label="Email" error={errors.email} optional={!!phone.trim()}>
+            <Input
+              ref={emailRef}
+              type="email"
+              inputMode="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          </Field>
         </div>
-        <div className="text-[12px] text-ink-mute">
-          {location?.name || theme.location || profession.name}
-        </div>
+        <p className="text-sm text-ink-soft">
+          Your details go only to {theme.name}, for this booking.
+        </p>
+        {membershipNote}
+      </div>
+    </section>
+  );
+
+  const summaryLine = [service?.name, resource?.name].filter(Boolean).join(' with ');
+  const SubmitSection = (
+    <div className="grid gap-3">
+      {notice ? <Notice tone="warning">{notice}</Notice> : null}
+      {held ? (
+        <Notice
+          tone="warning"
+          title={`We’re holding ${whenText ?? 'your time'} for you`}
+          action={
+            <Button type="button" variant="ghost" size="sm" onClick={clearHoldAndSlot}>
+              Pick another time
+            </Button>
+          }
+        >
+          Payment isn’t finished yet.{' '}
+          <HoldCountdown
+            until={holdUntil}
+            className="inline"
+            onExpire={() => {
+              setHeld(null);
+              invalidateAvailability();
+              setNotice('The hold on your time ended before payment. Pick a time again.');
+            }}
+          />
+        </Notice>
+      ) : null}
+      <FormError>{formError}</FormError>
+      <div className="hidden rounded-[var(--radius-container)] border border-border bg-surface p-4 md:block">
+        <dl className="grid gap-1 text-sm">
+          <div className="flex justify-between gap-4">
+            <dt className="text-ink-mute">{summaryLine || words.noun}</dt>
+            <dd className="text-right font-medium text-ink tabular-nums">
+              {whenText ?? 'Pick a time'}
+            </dd>
+          </div>
+          {priceNote ? (
+            <div className="flex justify-between gap-4">
+              <dt className="text-ink-mute">Price</dt>
+              <dd className="text-right text-ink tabular-nums">{priceNote}</dd>
+            </div>
+          ) : null}
+        </dl>
+        <Button type="submit" variant="accent" size="lg" pending={busy} className="mt-4 w-full">
+          {ctaLabel}
+        </Button>
       </div>
     </div>
   );
 
-  const pickResource = (id: string) => {
-    setResourceId(id);
-    setServiceId(null);
-    clearSelection();
-  };
-
-  const ResourcesList =
-    visibleResources.length > 0 ? (
-      <fieldset
-        aria-label={profession.resourcePlural}
-        className="min-w-0 flex flex-col"
-        style={{ gap: 'var(--gap, 8px)' }}
-      >
-        {visibleResources.map((r) => {
-          const sel = r.id === resource?.id;
-          return (
-            <button
-              key={r.id}
-              type="button"
-              aria-pressed={sel}
-              onClick={() => pickResource(r.id)}
-              className={`w-full flex items-center gap-2.5 rounded-md transition-colors text-left ${FOCUS}`}
-              style={{
-                padding: PICKER_PAD,
-                background: sel ? withAlpha(theme.accent, '10') : 'transparent',
-                border: sel
-                  ? `1px solid ${withAlpha(theme.accent, '40')}`
-                  : '1px solid transparent',
-              }}
-            >
-              <div
-                className="w-8 h-8 shrink-0 grid place-items-center text-[11px] font-semibold"
-                aria-hidden
-                style={{
-                  background: sel ? theme.accent : 'var(--color-surface-mute)',
-                  color: sel ? 'var(--accent-fg)' : 'var(--color-ink-mute)',
-                  borderRadius: 'calc(var(--radius) - 2px)',
-                }}
-              >
-                {r.avatar ?? r.name.slice(0, 2).toUpperCase()}
-              </div>
-              <div className="min-w-0 break-words">
-                <div className="text-[13px] font-medium text-ink">{r.name}</div>
-                <div className="text-[11px] text-ink-mute">{r.title ?? ''}</div>
-              </div>
-            </button>
-          );
-        })}
-      </fieldset>
-    ) : (
-      <div className="text-[12px] text-ink-mute">
-        No {profession.resourcePlural.toLowerCase()} at this location yet.
+  // Phones: the summary and button stay in reach at the bottom.
+  const StickyBar = (
+    <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-surface px-4 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] shadow-pop md:hidden">
+      <div className="mx-auto flex max-w-[640px] items-center gap-3">
+        <div className="min-w-0 flex-1 text-sm">
+          <p className="truncate font-medium text-ink tabular-nums">{whenText ?? 'Pick a time'}</p>
+          <p className="truncate text-ink-mute">
+            {[service?.name, priceNote].filter(Boolean).join(', ')}
+          </p>
+        </div>
+        <Button
+          type="submit"
+          form="booking-form"
+          variant="accent"
+          size="lg"
+          pending={busy}
+          className="shrink-0"
+        >
+          {ctaLabel}
+        </Button>
       </div>
-    );
+    </div>
+  );
 
-  const nextDay = days[days.indexOf(date) + 1] ?? null;
-  const SlotGrid = (
-    <DaySlots
-      args={{ ...slotArgs, date }}
-      enabled={slotsEnabled}
-      initialSlots={initialSlots}
-      theme={theme}
-      selected={selected}
-      onSelect={(s) => selectSlot(s, date)}
-      gridClassName="grid-cols-3 sm:grid-cols-4"
-      emptyText={`No free times on ${date === today ? 'this day' : dayLabel(date, { weekday: 'long' })}.`}
-      onNextDay={
-        nextDay
-          ? () => {
-              setPickedDate(nextDay);
-              clearSelection();
-            }
-          : undefined
-      }
-      nextDayLabel={
-        nextDay
-          ? dayLabel(nextDay, { weekday: 'short', day: 'numeric', month: 'short' })
-          : undefined
-      }
+  const Footer = (
+    <TrustFooter
+      className="mt-10"
+      businessName={theme.name}
+      address={location?.address}
+      membershipsHref={membershipsHref}
     />
   );
 
-  // Shown near the slots only when the visitor's zone differs from the location's.
-  const TzHint = <TimezoneHint timezone={timezone} className="-mt-1.5 mb-3" />;
-
-  const CustomerForm = (
-    <div className="mt-7 grid gap-3 w-full max-w-[460px]">
-      <div className="text-[10px] uppercase tracking-wider text-ink-soft font-mono">
-        Your details
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor="cname">Name</Label>
-        <Input
-          id="cname"
-          autoComplete="name"
-          className="text-base sm:text-sm"
-          value={customerName}
-          onChange={(e) => setCustomerName(e.target.value)}
-          placeholder="Full name"
-        />
-      </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div className="grid gap-1.5">
-          <Label htmlFor="cemail">Email</Label>
-          <Input
-            id="cemail"
-            type="email"
-            autoComplete="email"
-            className="text-base sm:text-sm"
-            value={customerEmail}
-            onChange={(e) => setCustomerEmail(e.target.value)}
-            placeholder="optional"
-          />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="cphone">Phone</Label>
-          <Input
-            id="cphone"
-            type="tel"
-            autoComplete="tel"
-            className="text-base sm:text-sm"
-            value={customerPhone}
-            onChange={(e) => setCustomerPhone(e.target.value)}
-            placeholder="optional"
-          />
-        </div>
-      </div>
-      {membershipId && (
-        <div className="text-sm">
-          {benefit.data
-            ? membershipCovers
-              ? `${benefit.data.planName}: ${benefit.data.remaining == null ? 'unlimited' : benefit.data.remaining} sessions until ${new Date(benefit.data.until).toLocaleDateString()}. This booking uses one session — use the email or phone on your membership.`
-              : `${benefit.data.planName} doesn't cover ${service?.name ?? 'this booking'}. Pick a covered service, or open the regular booking page to pay separately.`
-            : benefit.isLoading
-              ? 'Checking membership…'
-              : 'No paid membership sessions are available. Open the regular booking page to pay separately.'}
-        </div>
-      )}
-      {!membershipId && service && service.priceCents > 0 && (
-        <div className="text-[12px] text-ink-mute">
-          {service.name} · {priceFor(service.priceCents, service.currency)}
-        </div>
-      )}
-      {formError && (
-        <div role="alert" className="text-[12px] text-danger">
-          {formError}
-        </div>
-      )}
-      {heldBookingId && (
-        <a href={`/pay/${encodeURIComponent(heldBookingId)}`} className="underline text-sm">
-          Retry payment for your held booking
-        </a>
-      )}
-      <button
-        type="button"
-        onClick={submit}
-        disabled={!canSubmit}
-        className={`mt-2 w-full px-6 py-3 text-sm font-medium disabled:opacity-50 ${FOCUS}`}
-        style={{ background: theme.accent, color: 'var(--accent-fg)', borderRadius: theme.radius }}
-      >
-        {redirecting
-          ? 'Redirecting to payment…'
-          : create.isPending
-            ? 'Booking…'
-            : selected
-              ? `Confirm ${selected.date === today ? '' : `${dayLabel(selected.date, { month: 'short', day: 'numeric' })} `}${selected.displayTime}`
-              : 'Choose a time above'}
-      </button>
-    </div>
-  );
-
-  const HeroTitle = (
-    <h1
-      className="text-[24px] md:text-[28px] m-0 font-medium tracking-tight text-ink break-words"
-      style={{ fontFamily: 'var(--tenant-font-display)', lineHeight: 1.15 }}
-    >
-      {customHeadline ?? defaultHeadline(profession, resource?.name)}
-    </h1>
-  );
+  const formProps = {
+    id: 'booking-form',
+    onSubmit,
+    noValidate: true,
+    'aria-label': `Book with ${theme.name}`,
+  };
+  const pad = dense ? 'gap-6' : 'gap-8';
 
   if (layout === 'sidebar') {
     return (
-      // Phones: the sidebar stacks above the main column. The minmax(0, …)
-      // track keeps the scrolling date strip from widening the page.
-      <div
-        className="grid grid-cols-1 md:grid-cols-[300px_minmax(0,1fr)] lg:grid-cols-[360px_minmax(0,1fr)] min-h-dvh md:min-h-[860px] bg-bg"
-        {...rootProps}
-      >
-        <aside
-          className={`min-w-0 border-b md:border-b-0 md:border-r border-border bg-surface px-4 py-5 sm:p-6 ${dense ? '' : 'lg:p-8'}`}
+      <div className="min-h-dvh bg-bg pb-28 md:pb-0" style={rootStyle} data-density={density}>
+        <main
+          id="main"
+          className="grid min-h-dvh grid-cols-1 md:grid-cols-[300px_minmax(0,1fr)] lg:grid-cols-[340px_minmax(0,1fr)]"
         >
-          {Header}
-          <div className="mt-5 md:mt-7" />
-          {LocationPicker}
-          <div className="text-[10px] uppercase tracking-wider text-ink-soft font-mono mb-3">
-            {profession.resourcePlural}
-          </div>
-          {ResourcesList}
-          <div className="border-t border-border my-5 md:my-7" />
-          <div className="text-[12px] text-ink-mute leading-relaxed">
-            {profession.slotLabel}s last{' '}
-            <strong>{service?.durationMin ?? profession.slotDuration} minutes</strong>. Your
-            confirmation email has a link to change the time or cancel.
-          </div>
-        </aside>
-        <main className={`min-w-0 px-4 py-6 sm:p-6 md:p-8 ${dense ? '' : 'lg:p-12'}`}>
-          <div className="max-w-[640px]">
-            {HeroTitle}
-            <p className="text-[14px] text-ink-mute mt-3 max-w-[460px] leading-relaxed whitespace-pre-line break-words">
-              {customIntro ?? defaultIntro(profession, resource?.title)}
-            </p>
-            <div className="mt-6 md:mt-9" />
-            {ServicePicker}
-            {DatePicker}
-            <div className="text-[10px] uppercase tracking-wider text-ink-soft font-mono mb-3 break-words">
-              {dateHeading}
-            </div>
-            {TzHint}
-            {SlotGrid}
-            {CustomerForm}
+          <aside
+            aria-label={theme.name}
+            className={cn(
+              'grid min-w-0 content-start gap-6 border-b border-border bg-surface px-4 py-5 sm:p-6 md:border-r md:border-b-0',
+              !dense && 'lg:p-8',
+            )}
+          >
+            {Brand}
+            {LocationPicker}
+            {PersonPicker('grid-cols-1')}
+            {service ? (
+              <p className="text-sm leading-relaxed text-ink-mute">
+                {service.name} takes{' '}
+                <strong className="text-ink">{formatDuration(service.durationMin)}</strong>.
+              </p>
+            ) : null}
+          </aside>
+          <div className={cn('min-w-0 px-4 py-6 sm:p-6 md:p-8', !dense && 'lg:p-12')}>
+            <form {...formProps} className={cn('grid max-w-[640px]', pad)}>
+              <div>{Title}</div>
+              {ServicePicker}
+              {DateSection}
+              {TimesSection}
+              {DetailsSection}
+              {SubmitSection}
+            </form>
+            <div className="max-w-[640px]">{Footer}</div>
           </div>
         </main>
+        {StickyBar}
       </div>
     );
   }
@@ -720,418 +1004,130 @@ export function BookingInterface({
   if (layout === 'stacked') {
     return (
       <div
-        className={`bg-bg min-h-dvh md:min-h-[860px] p-3 sm:p-6 ${dense ? 'md:p-8' : 'md:p-12'}`}
-        {...rootProps}
+        className={cn('min-h-dvh bg-bg p-3 pb-28 sm:p-6 md:pb-12', !dense && 'md:p-12')}
+        style={rootStyle}
+        data-density={density}
       >
-        <div className="max-w-[760px] mx-auto">
-          <div className="bg-surface border border-border rounded-2xl overflow-hidden">
-            <div
-              className="px-4 py-5 sm:px-6 sm:py-6 md:px-8 md:py-7"
-              style={{ background: theme.accentSoft, color: theme.accentInk }}
-            >
-              {Header}
-              <div className="mt-5">{HeroTitle}</div>
-              {customIntro && (
-                <p
-                  className="text-[14px] mt-3 leading-relaxed whitespace-pre-line break-words"
-                  style={{ color: theme.accentInk }}
-                >
-                  {customIntro}
-                </p>
-              )}
-              <p className="text-[14px] mt-3" style={{ color: theme.accentInk }}>
-                {resource?.title ?? profession.name} ·{' '}
-                {service?.durationMin ?? profession.slotDuration} minutes
+        <main id="main" className="mx-auto max-w-[760px]">
+          <div className="overflow-hidden rounded-[var(--radius-container)] border border-border bg-surface">
+            {/* Tinted header: tenant ink on tenant tint (checked for contrast in
+                Branding); the page is always light, so it stays readable. */}
+            <header className="bg-accent-soft px-4 py-5 text-accent-ink sm:px-6 sm:py-6 md:px-8 md:py-7">
+              <div className="flex items-center gap-3">
+                <TenantMark theme={theme} />
+                <div className="min-w-0 break-words">
+                  <p className="font-display text-lg font-semibold leading-tight">{theme.name}</p>
+                  {location?.name ? <p className="text-sm opacity-90">{location.name}</p> : null}
+                </div>
+              </div>
+              <h1 className="mt-5 text-2xl font-semibold leading-tight break-words sm:text-3xl">
+                {customHeadline ??
+                  defaultHeadline(
+                    profession,
+                    visibleResources.length === 1 ? resource?.name : null,
+                  )}
+              </h1>
+              <p className="mt-2 max-w-[56ch] whitespace-pre-line text-base leading-relaxed break-words">
+                {customIntro ?? defaultIntro(profession)}
               </p>
-            </div>
-            <div className={`px-4 py-5 sm:p-6 ${dense ? '' : 'md:p-8'}`}>
+            </header>
+            <form {...formProps} className={cn('grid px-4 py-5 sm:p-6', pad, !dense && 'md:p-8')}>
               {LocationPicker}
-              <div className="text-[10px] uppercase tracking-wider text-ink-soft font-mono mb-3">
-                {profession.resourcePlural}
-              </div>
-              {visibleResources.length > 0 ? (
-                <fieldset
-                  aria-label={profession.resourcePlural}
-                  className="min-w-0 grid grid-cols-2 sm:grid-cols-3 mb-7"
-                  style={{ gap: 'var(--gap, 8px)' }}
-                >
-                  {visibleResources.map((r) => {
-                    const sel = r.id === resource?.id;
-                    return (
-                      <button
-                        key={r.id}
-                        type="button"
-                        aria-pressed={sel}
-                        onClick={() => pickResource(r.id)}
-                        className={`min-w-0 border rounded-lg text-left break-words ${FOCUS}`}
-                        style={{
-                          padding: PICKER_PAD,
-                          borderColor: sel ? theme.accent : 'var(--color-border)',
-                          background: sel ? withAlpha(theme.accent, '08') : 'var(--color-surface)',
-                        }}
-                      >
-                        <div className="text-[13px] font-medium text-ink">{r.name}</div>
-                        <div className="text-[11px] text-ink-mute">{r.title ?? ''}</div>
-                      </button>
-                    );
-                  })}
-                </fieldset>
-              ) : (
-                <div className="mb-7">{ResourcesList}</div>
-              )}
+              {PersonPicker('grid-cols-1 sm:grid-cols-2')}
               {ServicePicker}
-              {DatePicker}
-              <div className="text-[10px] uppercase tracking-wider text-ink-soft font-mono mb-3 break-words">
-                Available slots · {dateHeading}
-              </div>
-              {TzHint}
-              {SlotGrid}
-              {CustomerForm}
-            </div>
+              {DateSection}
+              {TimesSection}
+              {DetailsSection}
+              {SubmitSection}
+            </form>
           </div>
-        </div>
+          <div className="px-1">{Footer}</div>
+        </main>
+        {StickyBar}
       </div>
     );
   }
 
-  // Inline week layout — one column per day, starting at the picked date.
-  // Below md it collapses to the picked day alone (the date chips move it).
-  const weekDays = days.slice(days.indexOf(date), days.indexOf(date) + WEEK_COLUMNS);
   return (
     <div
-      className={`bg-bg min-h-dvh md:min-h-[860px] p-3 sm:p-6 ${dense ? '' : 'md:p-10'}`}
-      {...rootProps}
+      className={cn('min-h-dvh bg-bg p-3 pb-28 sm:p-6 md:pb-10', !dense && 'md:p-10')}
+      style={rootStyle}
+      data-density={density}
     >
-      <div className="max-w-[1100px] mx-auto">
-        <div className="flex flex-wrap justify-between items-start gap-x-4 gap-y-2 mb-6 md:mb-8 px-1 sm:px-0">
-          {Header}
-          <div className="text-[11px] text-ink-soft font-mono break-all">{timezone}</div>
-        </div>
-        {(customHeadline || customIntro) && (
-          <div className="mb-6 md:mb-8 max-w-[640px] px-1 sm:px-0">
-            {customHeadline && HeroTitle}
-            {customIntro && (
-              <p className="text-[14px] text-ink-mute mt-3 leading-relaxed whitespace-pre-line break-words">
-                {customIntro}
-              </p>
-            )}
-          </div>
-        )}
-        <div
-          className={`bg-surface border border-border rounded-2xl px-4 py-5 sm:p-6 ${dense ? '' : 'md:p-8'}`}
+      <main id="main" className="mx-auto max-w-[1100px]">
+        <div className="mb-6 px-1 sm:px-0">{Brand}</div>
+        <div className="mb-6 max-w-[640px] px-1 sm:px-0">{Title}</div>
+        <form
+          {...formProps}
+          className={cn(
+            'grid rounded-[var(--radius-container)] border border-border bg-surface px-4 py-5 sm:p-6',
+            pad,
+            !dense && 'md:p-8',
+          )}
         >
           {LocationPicker}
-          <div className="text-[10px] uppercase tracking-wider text-ink-soft font-mono mb-3">
-            {profession.resourcePlural}
-          </div>
-          {ResourcesList}
-          <div className="mt-7" />
+          {PersonPicker('grid-cols-1 sm:grid-cols-2 lg:grid-cols-3')}
           {ServicePicker}
-          <div className="text-[10px] uppercase tracking-wider text-ink-soft font-mono mb-3 break-words">
-            <span className="md:hidden">{dateHeading}</span>
-            <span className="hidden md:inline">
-              Week of {dayLabel(date, { month: 'short', day: 'numeric' })} · {timezone}
-            </span>
+          {DateSection}
+          {WeekSection}
+          <div className="grid max-w-[640px] gap-6">
+            {DetailsSection}
+            {SubmitSection}
           </div>
-          {DatePicker}
-          {TzHint}
-          <div
-            className="grid grid-cols-1 md:grid-cols-[repeat(var(--week-cols),minmax(0,1fr))]"
-            style={
-              {
-                gap: 'var(--gap, 12px)',
-                '--week-cols': String(weekDays.length),
-              } as React.CSSProperties
-            }
-          >
-            {weekDays.map((d, i) => (
-              // Only the picked day (first column) shows on phones.
-              <div key={d} className={i === 0 ? 'min-w-0' : 'min-w-0 hidden md:block'}>
-                {/* On phones the heading above already names the day. */}
-                <div className="hidden md:block text-[11px] font-medium text-ink mb-2">
-                  {d === today ? 'Today' : dayLabel(d, { weekday: 'short' })}{' '}
-                  <span className="text-ink-mute font-mono">
-                    {dayLabel(d, { day: 'numeric', month: 'short' })}
-                  </span>
-                </div>
-                <DaySlots
-                  args={{ ...slotArgs, date: d }}
-                  enabled={slotsEnabled}
-                  initialSlots={initialSlots}
-                  theme={theme}
-                  selected={selected}
-                  onSelect={(s) => selectSlot(s, d)}
-                  gridClassName="grid-cols-3 sm:grid-cols-4 md:grid-cols-1"
-                  skeletonCount={4}
-                  emptyText="No slots"
-                />
-              </div>
-            ))}
-          </div>
-          {CustomerForm}
-        </div>
-      </div>
+        </form>
+        <div className="px-1">{Footer}</div>
+      </main>
+      {StickyBar}
     </div>
   );
 }
 
-function DaySlots({
-  args,
-  enabled,
-  initialSlots,
-  theme,
-  selected,
-  onSelect,
-  gridClassName,
-  skeletonCount = 8,
-  emptyText,
-  onNextDay,
-  nextDayLabel,
+/** Country code + number, as one labelled control group. */
+function PhoneInput({
+  inputRef,
+  dial,
+  onDial,
+  value,
+  onChange,
 }: {
-  args: SlotQueryArgs;
-  enabled: boolean;
-  initialSlots?: InitialSlots | null;
-  theme: TenantTheme;
-  selected: SelectedSlot | null;
-  onSelect: (s: Slot) => void;
-  /** Tailwind grid-cols-* classes (responsive) for the slot buttons. */
-  gridClassName: string;
-  /** Placeholder pills while loading (roughly a typical day's first rows). */
-  skeletonCount?: number;
-  emptyText: string;
-  onNextDay?: () => void;
-  nextDayLabel?: string;
+  inputRef: React.Ref<HTMLInputElement>;
+  dial: string;
+  onDial: (code: string) => void;
+  value: string;
+  onChange: (v: string) => void;
 }) {
-  const query = trpc.booking.listSlots.useQuery(args, {
-    enabled,
-    staleTime: 30_000,
-    initialData:
-      initialSlots && sameSlotArgs(initialSlots.args, args) ? initialSlots.data : undefined,
-  });
-  const slots: Slot[] = query.data?.slots ?? [];
-
-  if (enabled && query.isLoading) {
-    // Same grid as the real slots, so nothing jumps when they arrive.
-    return (
-      <div
-        role="status"
-        aria-busy="true"
-        className={`min-w-0 grid ${gridClassName}`}
-        style={{ gap: 'var(--gap, 8px)' }}
+  const typedPlus = value.trim().startsWith('+');
+  return (
+    <div className="flex gap-2">
+      <select
+        aria-label="Country code"
+        value={dial}
+        disabled={typedPlus}
+        onChange={(e) => onDial(e.target.value)}
+        className="h-11 w-[5.5rem] shrink-0 rounded-[var(--radius-control)] border border-border-strong bg-surface px-2 text-base text-ink disabled:opacity-50 sm:h-10 sm:text-sm"
       >
-        <span className="sr-only">Loading available times…</span>
-        {Array.from({ length: skeletonCount }, (_, i) => (
-          <div
-            key={i}
-            aria-hidden
-            className="animate-pulse bg-surface-mute"
-            style={{
-              minHeight: 'var(--row-h, 36px)',
-              borderRadius: theme.radius,
-              animationDelay: `${(i % 4) * 120}ms`,
-            }}
-          />
+        {DIAL_CODES.map((d) => (
+          <option key={d.code} value={d.code} label={d.code}>
+            {d.label}
+          </option>
         ))}
-      </div>
-    );
-  }
-  if (query.error) {
-    return (
-      <div
-        role="alert"
-        className="flex flex-wrap items-center justify-between gap-3 border border-border rounded-md bg-surface px-4 py-3"
-      >
-        <span className="text-[13px] text-danger">{query.error.message}</span>
-        <button
-          type="button"
-          onClick={() => void query.refetch()}
-          className={`text-[12px] font-medium text-ink underline underline-offset-2 ${FOCUS}`}
-        >
-          Try again
-        </button>
-      </div>
-    );
-  }
-  if (slots.length === 0) {
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-3 border border-dashed border-border rounded-md px-4 py-3">
-        <span className="text-[13px] text-ink-mute">{emptyText}</span>
-        {onNextDay && nextDayLabel && (
-          <button
-            type="button"
-            onClick={onNextDay}
-            className={`text-[12px] font-medium px-3 py-1.5 border transition-colors ${FOCUS}`}
-            style={{
-              borderRadius: theme.radius,
-              borderColor: 'var(--color-border)',
-              background: 'var(--color-surface)',
-              color: 'var(--color-ink)',
-            }}
-          >
-            Try {nextDayLabel} →
-          </button>
-        )}
-      </div>
-    );
-  }
-  return (
-    <fieldset
-      aria-label={`Available times, ${spokenDate(args.date)}`}
-      className={`min-w-0 grid ${gridClassName}`}
-      style={{ gap: 'var(--gap, 8px)' }}
-    >
-      {slots.map((s) => {
-        const sel = selected?.start === s.start;
-        return (
-          <button
-            key={s.start}
-            type="button"
-            aria-pressed={sel}
-            aria-label={`${spokenDate(args.date)} at ${s.displayTime}`}
-            onClick={() => onSelect(s)}
-            className={`py-1 text-[13px] font-medium border transition-colors ${FOCUS}`}
-            style={{
-              minHeight: 'var(--row-h, 36px)',
-              borderRadius: theme.radius,
-              borderColor: sel ? theme.accent : 'var(--color-border)',
-              color: sel ? 'var(--accent-fg)' : 'var(--color-ink)',
-              background: sel ? theme.accent : 'var(--color-surface)',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-          >
-            {s.displayTime}
-          </button>
-        );
-      })}
-    </fieldset>
-  );
-}
-
-// Horizontally scrolling day chips. No visible scrollbar: the edges fade
-// where there are more days, and on wider screens arrow buttons page through
-// them. The picked day is kept in view.
-function DateStrip({
-  days,
-  date,
-  today,
-  theme,
-  onPick,
-  onPrefetch,
-}: {
-  days: string[];
-  date: string;
-  today: string;
-  theme: TenantTheme;
-  onPick: (ymd: string) => void;
-  onPrefetch: (ymd: string) => void;
-}) {
-  const scroller = useRef<HTMLFieldSetElement>(null);
-  const [edges, setEdges] = useState({ left: false, right: false });
-
-  const measure = useCallback(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const left = el.scrollLeft > 2;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
-    setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
-  }, []);
-
-  useEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [measure]);
-
-  // Bring the picked chip into view (without scrolling the page itself).
-  useEffect(() => {
-    const el = scroller.current;
-    const chip = el?.querySelector<HTMLElement>(`[data-day="${date}"]`);
-    if (!el || !chip) return;
-    const pad = 40;
-    if (chip.offsetLeft - pad < el.scrollLeft) {
-      el.scrollTo({ left: chip.offsetLeft - pad, behavior: 'smooth' });
-    } else if (chip.offsetLeft + chip.offsetWidth + pad > el.scrollLeft + el.clientWidth) {
-      el.scrollTo({
-        left: chip.offsetLeft + chip.offsetWidth + pad - el.clientWidth,
-        behavior: 'smooth',
-      });
-    }
-  }, [date]);
-
-  const page = (dir: 1 | -1) => {
-    const el = scroller.current;
-    if (el) el.scrollBy({ left: dir * el.clientWidth * 0.8, behavior: 'smooth' });
-  };
-
-  const fade = 32;
-  const mask = `linear-gradient(to right, ${edges.left ? 'transparent' : '#000'} 0, #000 ${edges.left ? fade : 0}px, #000 calc(100% - ${edges.right ? fade : 0}px), ${edges.right ? 'transparent' : '#000'} 100%)`;
-
-  const arrow = (dir: 1 | -1, show: boolean) => (
-    <button
-      type="button"
-      aria-label={dir === 1 ? 'Later dates' : 'Earlier dates'}
-      tabIndex={-1}
-      onClick={() => page(dir)}
-      className={`absolute top-1/2 -translate-y-1/2 ${dir === 1 ? '-right-2' : '-left-2'} z-10 hidden md:grid place-items-center w-8 h-8 rounded-full border border-border bg-surface text-ink shadow-sm transition-opacity hover:bg-surface-mute ${show ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-    >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path
-          d={dir === 1 ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'}
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    </button>
-  );
-
-  return (
-    <div className="relative mb-3">
-      {arrow(-1, edges.left)}
-      {/* Padding leaves room for the focus ring inside the scroll container.
-          On phones the chips snap so a swipe lands cleanly on a day. */}
-      <fieldset
-        ref={scroller}
-        aria-label="Date"
-        onScroll={measure}
-        className="min-w-0 flex gap-1.5 overflow-x-auto overscroll-x-contain p-1 -mx-1 snap-x snap-mandatory scroll-px-1 md:snap-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        style={{ maskImage: mask, WebkitMaskImage: mask }}
-      >
-        {days.map((d) => {
-          const sel = d === date;
-          return (
-            <button
-              key={d}
-              type="button"
-              data-day={d}
-              aria-pressed={sel}
-              aria-label={`${d === today ? 'Today, ' : ''}${spokenDate(d)}`}
-              onClick={() => onPick(d)}
-              onPointerEnter={() => onPrefetch(d)}
-              onFocus={() => onPrefetch(d)}
-              className={`shrink-0 snap-start min-w-[64px] border px-2.5 py-1.5 text-center transition-colors ${FOCUS}`}
-              style={{
-                borderRadius: theme.radius,
-                borderColor: sel ? theme.accent : 'var(--color-border)',
-                background: sel ? theme.accent : 'var(--color-surface)',
-                color: sel ? 'var(--accent-fg)' : 'var(--color-ink)',
-              }}
-            >
-              <div className="text-[10px] uppercase tracking-wider font-mono opacity-80">
-                {d === today ? 'Today' : dayLabel(d, { weekday: 'short' })}
-              </div>
-              <div className="text-[13px] font-medium tabular-nums">
-                {dayLabel(d, { day: 'numeric', month: 'short' })}
-              </div>
-            </button>
-          );
-        })}
-      </fieldset>
-      {arrow(1, edges.right)}
+      </select>
+      <Input
+        ref={inputRef}
+        type="tel"
+        inputMode="tel"
+        autoComplete="tel-national"
+        value={value}
+        onChange={(e) => {
+          // Pasting a full "+91 …" number moves its code into the picker.
+          const v = e.target.value;
+          const split = splitPhone(v, dial);
+          if (v.startsWith('+') && split.code !== dial && split.local) {
+            onDial(split.code);
+            onChange(split.local);
+          } else onChange(v);
+        }}
+      />
     </div>
   );
 }

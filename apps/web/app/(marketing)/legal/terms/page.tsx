@@ -3,14 +3,14 @@ import Link from 'next/link';
 import { LEGAL_ENTITY, LegalPage } from '@/components/marketing/legal-page';
 
 export const metadata: Metadata = {
-  title: 'Terms of Service — UdyamFlow',
+  title: 'Terms of service',
   description: 'The terms for using UdyamFlow.',
 };
 
 export default function TermsPage() {
   return (
     <LegalPage
-      title="Terms of Service"
+      title="Terms of service"
       updated="19 November 2026"
       intro={
         <p>

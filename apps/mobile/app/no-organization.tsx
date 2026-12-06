@@ -1,14 +1,15 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Redirect, useRouter } from 'expo-router';
-import { Pressable, Text, View } from 'react-native';
-import { ResponsiveContent } from '@/components/responsive';
-import { Button } from '@/components/ui';
+import { View } from 'react-native';
+import { Screen } from '@/components/screen';
+import { Text } from '@/components/text';
+import { Button, Card, Notice, TextButton } from '@/components/ui';
 import { signOut, useSession } from '@/lib/auth';
 import { errorMessage, isNoOrganizationError, trpc } from '../lib/trpc';
 
-// Shown when the signed-in user has no organization yet (tenant calls fail
-// with PRECONDITION_FAILED). Setup runs in the app (app/setup); people who
-// started on the web can come back and check again.
+// Shown when the signed-in user isn't part of a business yet (tenant calls
+// fail with PRECONDITION_FAILED). Owners set one up in the app; invited team
+// members accept the invitation (a web link) and come back.
 export default function NoOrganizationScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -28,45 +29,56 @@ export default function NoOrganizationScreen() {
     membership.error && !isNoOrganizationError(membership.error) ? membership.error : null;
 
   return (
-    <View className="flex-1 bg-bg px-6 justify-center">
-      <ResponsiveContent variant="form">
-        <Text accessibilityRole="header" className="text-3xl font-semibold text-ink">
-          Set up your business
-        </Text>
-        <Text className="text-base text-ink-mute mt-3 leading-relaxed">
-          {session.user.email} isn't part of a workspace yet. It takes about two minutes: your
-          business name, what customers book, your colors and where you work.
-        </Text>
+    <Screen width="form" centered>
+      <Text accessibilityRole="header" className="text-3xl font-display font-bold text-ink">
+        Set up your business
+      </Text>
+      <Text className="text-base text-ink-mute mt-3">
+        {session.user.email} isn't part of a business on UdyamFlow yet. Setting one up takes about
+        two minutes: your business name, what customers book, your colours and where you work.
+      </Text>
 
-        {otherError ? (
-          <Text className="text-sm text-danger mt-4">{errorMessage(otherError)}</Text>
-        ) : null}
-
-        <View className="mt-8 gap-3">
-          <Button tone="primary" label="Start setup" onPress={() => router.push('/setup')} />
-          <Button
-            label={membership.isFetching ? 'Checking…' : 'I set it up on the web'}
-            busy={membership.isFetching}
-            onPress={() => void membership.refetch()}
-          />
+      {otherError ? (
+        <View className="mt-4">
+          <Notice tone="danger">{errorMessage(otherError)}</Notice>
         </View>
-        <Text className="text-xs text-ink-mute mt-3 leading-relaxed">
-          Invited by a team? Open the invitation email on this phone, or ask the owner to resend it.
-        </Text>
+      ) : null}
 
-        <Pressable
+      <View className="mt-7 gap-3">
+        <Button tone="primary" label="Set up my business" onPress={() => router.push('/setup')} />
+      </View>
+
+      <View className="mt-7">
+        <Card>
+          <Text className="text-base font-semibold text-ink">Joining someone's team?</Text>
+          <Text className="text-sm text-ink-mute mt-1">
+            Open the invitation email and tap the link. It opens in your browser: sign in there with{' '}
+            {session.user.email} and accept. Then come back here and check again. No email? Ask the
+            owner to invite this exact address.
+          </Text>
+          <View className="mt-4">
+            <Button
+              label="Check again"
+              icon="refresh-cw"
+              busy={membership.isFetching}
+              busyLabel="Checking…"
+              onPress={() => void membership.refetch()}
+            />
+          </View>
+        </Card>
+      </View>
+
+      <View className="mt-6 items-center">
+        <TextButton
+          tone="mute"
+          label="Sign out"
           onPress={async () => {
             await signOut();
             queryClient.clear();
             router.replace('/sign-in');
           }}
-          accessibilityRole="button"
-          hitSlop={8}
-          className="mt-8 self-center py-2"
-        >
-          <Text className="text-sm text-ink-mute underline">Sign out</Text>
-        </Pressable>
-      </ResponsiveContent>
-    </View>
+        />
+      </View>
+    </Screen>
   );
 }

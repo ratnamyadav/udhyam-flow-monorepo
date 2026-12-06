@@ -1,24 +1,43 @@
 import { Logo } from '@udyamflow/ui';
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { OnboardingProvider } from '@/components/onboarding/store';
-import { OnboardingSteps } from '@/components/onboarding/wizard-shell';
+import { StepRail } from '@/components/onboarding/wizard-shell';
+
+export const metadata: Metadata = {
+  title: 'Set up your workspace',
+  robots: { index: false },
+};
 
 export default function OnboardingLayout({ children }: { children: React.ReactNode }) {
   return (
     <OnboardingProvider>
-      <div className="min-h-screen w-full bg-bg text-ink flex flex-col md:flex-row">
-        <aside className="w-full md:w-[280px] shrink-0 p-4 md:p-7 border-b md:border-b-0 md:border-r border-border bg-surface flex flex-col">
-          <Link href="/">
-            <Logo />
+      <a href="#main" className="skip-link">
+        Skip to content
+      </a>
+      <div className="min-h-dvh bg-bg text-ink md:grid md:grid-cols-[260px_minmax(0,1fr)]">
+        <header className="flex items-center justify-between gap-3 border-b border-border bg-surface px-4 py-2 md:hidden">
+          <Link href="/" aria-label="UdyamFlow home">
+            <Logo mark />
           </Link>
-          <OnboardingSteps />
-          <div className="flex-1" />
-          <div className="text-[11px] text-ink-soft leading-relaxed">
-            <div className="font-mono mb-1">5 quick steps</div>
-            You can change any of this later from Settings.
+          <StepRail compact />
+        </header>
+        <aside className="hidden border-r border-border bg-surface md:block">
+          <div className="sticky top-0 flex h-dvh flex-col p-6">
+            <Link href="/" aria-label="UdyamFlow home" className="w-fit">
+              <Logo />
+            </Link>
+            <div className="mt-10">
+              <StepRail />
+            </div>
+            <p className="mt-auto text-sm text-ink-soft">
+              You can change all of this later in Settings.
+            </p>
           </div>
         </aside>
-        <main className="min-w-0 flex-1 flex flex-col">{children}</main>
+        <main id="main" className="flex min-h-[calc(100dvh-61px)] flex-col md:min-h-dvh">
+          {children}
+        </main>
       </div>
     </OnboardingProvider>
   );

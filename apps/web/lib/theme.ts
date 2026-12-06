@@ -1,4 +1,4 @@
-import { TENANT_THEMES, type TenantTheme } from '@udyamflow/tokens';
+import { TENANT_THEMES, type TenantTheme, tenantThemeToCssVars } from '@udyamflow/tokens';
 
 // Shape returned by `tenant.getSettings` (see packages/db/src/schema/tenant.ts).
 type SettingsRow = {
@@ -54,4 +54,20 @@ export function settingsToTheme(args: {
     radius: settings.radius,
     location: '',
   };
+}
+
+/**
+ * CSS vars for a tenant-facing page root: the tenant's accent, fonts and
+ * radius, with the product's control and container radii derived from the
+ * tenant's `--radius` so every primitive inside (Button, Input, Card…)
+ * follows it. Headings use the tenant's display font.
+ */
+export function publicThemeStyle(theme: TenantTheme): React.CSSProperties {
+  return {
+    ...tenantThemeToCssVars(theme),
+    '--radius-control': 'var(--radius)',
+    '--radius-container': 'calc(var(--radius) * 1.75)',
+    '--font-display': 'var(--tenant-font-display)',
+    fontFamily: 'var(--tenant-font-ui)',
+  } as React.CSSProperties;
 }

@@ -1,66 +1,118 @@
-import { Logo } from '@udyamflow/ui';
-import Link from 'next/link';
+'use client';
 
-export function MarketingNav({ activeHref }: { activeHref?: string }) {
-  const items = [
-    { href: '/', label: 'Product' },
-    { href: '/#templates', label: 'Templates' },
-    { href: '/#features', label: 'Features' },
-    { href: '/#locations', label: 'Multi-location' },
-    { href: '/pricing', label: 'Pricing' },
-  ];
+import { buttonVariants, cn, Logo } from '@udyamflow/ui';
+import { Menu, X } from 'lucide-react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
+
+const ITEMS = [
+  { href: '/#how-it-works', label: 'How it works' },
+  { href: '/#templates', label: 'Templates' },
+  { href: '/pricing', label: 'Pricing' },
+  { href: '/support', label: 'Support' },
+];
+
+export function MarketingNav() {
+  const pathname = usePathname();
+  const [open, setOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  // Close the phone menu whenever the route changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pathname is the trigger
+  useEffect(() => setOpen(false), [pathname]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  const isActive = (href: string) => !href.includes('#') && pathname.startsWith(href);
+
   return (
-    <header className="sticky top-0 z-20 backdrop-blur-md bg-bg/85 border-b border-border">
-      <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-3 px-4 sm:px-8 lg:px-14 py-4">
-        <Link href="/" className="shrink-0">
+    <header className="sticky top-0 z-30 border-b border-border bg-surface">
+      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+        <Link
+          href="/"
+          aria-label="UdyamFlow home"
+          className="shrink-0 rounded-[var(--radius-control)]"
+        >
           <Logo />
         </Link>
-        <nav aria-label="Main" className="hidden lg:flex gap-5 text-sm text-ink-mute">
-          {items.map((item) => (
+        <nav aria-label="Main" className="hidden items-center gap-1 md:flex">
+          {ITEMS.map((item) => (
             <Link
               key={item.href}
               href={item.href}
-              aria-current={activeHref === item.href ? 'page' : undefined}
-              className="hover:text-ink"
+              aria-current={isActive(item.href) ? 'page' : undefined}
+              className={cn(
+                'relative flex h-10 items-center rounded-[var(--radius-control)] px-3 text-sm transition-colors',
+                isActive(item.href)
+                  ? 'font-semibold text-ink after:absolute after:inset-x-3 after:-bottom-[13px] after:h-0.5 after:bg-brand'
+                  : 'text-ink-mute hover:text-ink',
+              )}
             >
               {item.label}
             </Link>
           ))}
         </nav>
-        <div className="flex items-center gap-3 shrink-0 text-sm">
-          <Link href="/sign-in" className="text-ink-mute hover:text-ink">
+        <div className="flex shrink-0 items-center gap-2">
+          <Link
+            href="/sign-in"
+            className="hidden h-10 items-center rounded-[var(--radius-control)] px-3 text-sm text-ink-mute hover:text-ink sm:flex"
+          >
             Sign in
           </Link>
-          <Link href="/sign-up" className="hidden sm:block bg-ink text-bg px-3 py-2 rounded-md">
-            Start free →
+          <Link href="/sign-up" className={buttonVariants({ variant: 'brand', size: 'sm' })}>
+            Start free
           </Link>
-          <details className="lg:hidden relative">
-            <summary
-              className="cursor-pointer list-none rounded-md border border-border px-2 py-2"
-              aria-label="Navigation menu"
-            >
-              Menu
-            </summary>
-            <nav
-              aria-label="Mobile"
-              className="absolute right-0 top-12 w-56 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-2 shadow-lg"
-            >
-              {items.map((item) => (
+          <button
+            ref={buttonRef}
+            type="button"
+            aria-expanded={open}
+            aria-controls="marketing-menu"
+            onClick={() => setOpen((o) => !o)}
+            className="grid size-11 place-items-center rounded-[var(--radius-control)] text-ink hover:bg-surface-mute md:hidden"
+          >
+            {open ? <X className="size-5" aria-hidden /> : <Menu className="size-5" aria-hidden />}
+            <span className="sr-only">{open ? 'Close menu' : 'Menu'}</span>
+          </button>
+        </div>
+      </div>
+      {open ? (
+        <nav
+          id="marketing-menu"
+          aria-label="Main"
+          className="border-t border-border bg-surface px-4 pb-4 pt-2 md:hidden"
+        >
+          <ul>
+            {[...ITEMS, { href: '/sign-in', label: 'Sign in' }].map((item) => (
+              <li key={item.href}>
                 <Link
-                  key={item.href}
                   href={item.href}
-                  className="block rounded-md px-3 py-2 hover:bg-surface-mute"
+                  onClick={() => setOpen(false)}
+                  aria-current={isActive(item.href) ? 'page' : undefined}
+                  className={cn(
+                    'flex h-12 items-center border-b border-border text-base',
+                    isActive(item.href)
+                      ? 'font-semibold text-ink before:mr-3 before:h-5 before:w-1 before:rounded-full before:bg-brand'
+                      : 'text-ink-mute',
+                  )}
                 >
                   {item.label}
                 </Link>
-              ))}
-              <Link href="/sign-up" className="block rounded-md px-3 py-2 font-medium">
-                Start free for six months →
-              </Link>
-            </nav>
-          </details>
-        </div>
-      </div>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      ) : null}
     </header>
   );
 }

@@ -1,49 +1,75 @@
-// Date / money formatting helpers. Booking times are always rendered in the
-// booking location's timezone (not the device's), matching the web app.
+import {
+  BOOKING_STATUS_LABEL,
+  formatDate as fmtDate,
+  formatDateTime as fmtDateTime,
+  formatMoney as fmtMoney,
+  formatTime as fmtTime,
+  formatZone as fmtZone,
+  zoneDiffers,
+} from '@udyamflow/tokens';
+
+// Thin wrappers over the shared formatters in @udyamflow/tokens, passing the
+// device's locale (React Native has no navigator.language, so the shared
+// default would always be en-US). Booking times are always rendered in the
+// booking location's timezone, never the device's. Calendar-date maths
+// ("YYYY-MM-DD") lives here too.
 
 type DateInput = Date | string | number;
 
-function toDate(value: DateInput): Date {
-  return value instanceof Date ? value : new Date(value);
+const deviceLocale = (() => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().locale || 'en-IN';
+  } catch {
+    return 'en-IN';
+  }
+})();
+
+const opts = { locale: deviceLocale };
+
+/** "10:30 am" (or "10:30" where the locale uses 24-hour) in the given timezone. */
+export function formatTime(value: DateInput, timeZone: string | undefined) {
+  return fmtTime(value, timeZone ?? 'UTC', opts);
 }
 
-function format(
-  value: DateInput,
-  timeZone: string | undefined,
-  options: Intl.DateTimeFormatOptions,
-) {
-  const date = toDate(value);
+/** "10:30 am – 11:00 am" */
+export function formatTimeRange(start: DateInput, end: DateInput, timeZone: string | undefined) {
+  return `${formatTime(start, timeZone)} – ${formatTime(end, timeZone)}`;
+}
+
+/** "Sat 6 Dec" in the given timezone. */
+export function formatDay(value: DateInput, timeZone: string | undefined) {
+  return fmtDate(value, timeZone ?? 'UTC', opts);
+}
+
+/** "Sat 6 Dec, 10:30 am" in the given timezone. */
+export function formatDateTime(value: DateInput, timeZone: string | undefined) {
+  return fmtDateTime(value, timeZone ?? 'UTC', opts);
+}
+
+/** "India time", "Pacific time". */
+export function formatZone(timeZone: string | undefined) {
+  return timeZone ? fmtZone(timeZone, new Date(), opts) : '';
+}
+
+/** The zone name only when the device is somewhere else (otherwise ''). */
+export function zoneNote(timeZone: string | undefined) {
+  return timeZone && zoneDiffers(timeZone) ? formatZone(timeZone) : '';
+}
+
+/** ₹800, $10. Empty string for a missing amount. */
+export function formatMoney(amountCents: number | null | undefined, currency: string | null) {
+  if (amountCents == null) return '';
+  if (!currency) return String(amountCents / 100);
   try {
-    return new Intl.DateTimeFormat(undefined, { ...options, timeZone }).format(date);
+    return fmtMoney(amountCents, currency);
   } catch {
-    // Unknown / unsupported timezone — fall back to device time.
-    return new Intl.DateTimeFormat(undefined, options).format(date);
+    return `${currency} ${(amountCents / 100).toFixed(2)}`;
   }
 }
 
-/** "14:30" in the given timezone. */
-export function formatTime(value: DateInput, timeZone?: string) {
-  return format(value, timeZone, { hour: '2-digit', minute: '2-digit', hour12: false });
-}
+// ─── Calendar dates ("YYYY-MM-DD") ──────────────────────────────────────────
 
-/** "Tue, 6 Oct" in the given timezone. */
-export function formatDay(value: DateInput, timeZone?: string) {
-  return format(value, timeZone, { weekday: 'short', day: 'numeric', month: 'short' });
-}
-
-/** "Tue, 6 Oct, 14:30" in the given timezone. */
-export function formatDateTime(value: DateInput, timeZone?: string) {
-  return format(value, timeZone, {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-}
-
-/** Today's calendar date ("YYYY-MM-DD") in the given timezone. */
+/** Today's calendar date in the given timezone. */
 export function todayInTimeZone(timeZone?: string): string {
   const now = new Date();
   try {
@@ -65,52 +91,70 @@ export function todayInTimeZone(timeZone?: string): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
-/** Adds whole days to a "YYYY-MM-DD" calendar date. */
-export function addDays(ymd: string, days: number): string {
+function ymdToUtcNoon(ymd: string): Date {
   const [y, m, d] = ymd.split('-').map(Number);
-  const date = new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1, (d ?? 1) + days, 12));
+  return new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1, 12));
+}
+
+/** Adds whole days to a calendar date. */
+export function addDays(ymd: string, days: number): string {
+  const date = ymdToUtcNoon(ymd);
+  date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
 
-/** Label for a "YYYY-MM-DD" calendar date, e.g. { weekday: 'Tue', day: '6', month: 'Oct' }. */
+const partsFmt = new Map<string, Intl.DateTimeFormat>();
+function part(date: Date, key: 'weekday' | 'month' | 'monthLong') {
+  let f = partsFmt.get(key);
+  if (!f) {
+    f = new Intl.DateTimeFormat(deviceLocale, {
+      timeZone: 'UTC',
+      ...(key === 'weekday'
+        ? { weekday: 'short' }
+        : key === 'month'
+          ? { month: 'short' }
+          : { month: 'long', year: 'numeric' }),
+    });
+    partsFmt.set(key, f);
+  }
+  return f.format(date);
+}
+
+/** { weekday: 'Sat', day: '6', month: 'Dec', monthYear: 'December 2026' } */
 export function calendarDateParts(ymd: string) {
-  const [y, m, d] = ymd.split('-').map(Number);
-  const date = new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1, 12));
+  const date = ymdToUtcNoon(ymd);
   return {
-    weekday: format(date, 'UTC', { weekday: 'short' }),
-    day: String(d ?? ''),
-    month: format(date, 'UTC', { month: 'short' }),
+    weekday: part(date, 'weekday'),
+    day: String(date.getUTCDate()),
+    month: part(date, 'month'),
+    monthYear: part(date, 'monthLong'),
   };
 }
 
-export function formatMoney(amountCents: number | null | undefined, currency: string | null) {
-  if (amountCents == null) return '—';
-  const amount = amountCents / 100;
-  if (!currency) return amount.toFixed(2);
-  try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount);
-  } catch {
-    return `${currency} ${amount.toFixed(2)}`;
-  }
+/** "Sat 6 Dec" for a calendar date, without a timezone round-trip. */
+export function calendarDateLabel(ymd: string) {
+  const p = calendarDateParts(ymd);
+  return `${p.weekday} ${p.day} ${p.month}`;
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  pending_payment: 'Awaiting payment',
-  confirmed: 'Confirmed',
-  cancelled: 'Cancelled',
-  completed: 'Completed',
-  no_show: 'No-show',
-  expired: 'Expired',
+// ─── Status words ───────────────────────────────────────────────────────────
+
+const PAYMENT_STATUS_LABEL: Record<string, string> = {
   unpaid: 'Unpaid',
   covered: 'Membership',
-  pending: 'Pending',
+  pending: 'Payment pending',
   paid: 'Paid',
-  partially_refunded: 'Partially refunded',
+  partially_refunded: 'Partly refunded',
   refunded: 'Refunded',
-  failed: 'Failed',
+  failed: 'Payment failed',
 };
 
-/** Human label for a booking / payment status. */
-export function statusLabel(status: string) {
-  return STATUS_LABELS[status] ?? status;
+/** Words for a booking status; never the raw enum. */
+export function bookingStatusLabel(status: string) {
+  return BOOKING_STATUS_LABEL[status] ?? 'Booking';
+}
+
+/** Words for a payment status; never the raw enum. */
+export function paymentStatusLabel(status: string) {
+  return PAYMENT_STATUS_LABEL[status] ?? 'Payment';
 }

@@ -146,7 +146,7 @@ function createGatewayCheckout(
     );
     return {
       paymentId: attempt.id,
-      checkoutUrl: `${APP_URL}/checkout/cashfree?session=${encodeURIComponent(paymentSessionId)}`,
+      checkoutUrl: `${APP_URL}/checkout/cashfree?session=${encodeURIComponent(paymentSessionId)}&booking=${encodeURIComponent(booking.id)}`,
     };
   });
 }
@@ -208,7 +208,7 @@ export async function openBookingCheckout(
       });
     if (existing.order_status === 'ACTIVE')
       return {
-        redirectUrl: `${APP_URL}/checkout/cashfree?session=${encodeURIComponent(existing.payment_session_id)}`,
+        redirectUrl: `${APP_URL}/checkout/cashfree?session=${encodeURIComponent(existing.payment_session_id)}&booking=${encodeURIComponent(booking.id)}`,
       };
   }
   if (

@@ -1,4 +1,6 @@
-import type { Metadata } from 'next';
+import { env } from '@udyamflow/env/next';
+import { designColors } from '@udyamflow/tokens';
+import type { Metadata, Viewport } from 'next';
 import {
   Anek_Latin,
   DM_Sans,
@@ -76,9 +78,37 @@ const fontVariables = [anek, mukta, inter, fraunces, dmSans, nunito, spaceGrotes
   .map((f) => f.variable)
   .join(' ');
 
+const SITE_URL = env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com';
+const DESCRIPTION =
+  'Online booking for clinics, salons, sports courts and tutors. Customers book and pay from your link, get WhatsApp reminders, and every booking lands in your appointment book. Free for 6 months.';
+
 export const metadata: Metadata = {
-  title: 'UdyamFlow — Bookings, branded',
-  description: 'A booking platform that adapts to doctors, tutors, courts, salons.',
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: 'UdyamFlow: online booking for clinics, salons, courts and tutors',
+    template: '%s | UdyamFlow',
+  },
+  description: DESCRIPTION,
+  applicationName: 'UdyamFlow',
+  openGraph: {
+    type: 'website',
+    siteName: 'UdyamFlow',
+    locale: 'en_IN',
+    title: 'UdyamFlow: the appointment book that fills itself',
+    description: DESCRIPTION,
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'UdyamFlow: the appointment book that fills itself',
+    description: DESCRIPTION,
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: designColors.light.surface },
+    { media: '(prefers-color-scheme: dark)', color: designColors.dark.bg },
+  ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

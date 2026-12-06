@@ -1,4 +1,9 @@
-import { deriveAccentPalette, isHexColor, type ProfessionId } from '@udyamflow/tokens';
+import {
+  ACCENT_PRESETS,
+  deriveAccentPalette,
+  isHexColor,
+  type ProfessionId,
+} from '@udyamflow/tokens';
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from 'react';
 
 // In-app workspace setup (phone + tablet): the same workspace the web
@@ -43,9 +48,10 @@ const DEFAULTS: SetupState = {
   templateId: 'doctor',
   logoText: '',
   logoEdited: false,
-  accent: '#0f766e',
-  accentSoft: '#ccfbf1',
-  accentInk: '#134e4a',
+  // First preset (clinic teal) until the owner picks a colour.
+  accent: ACCENT_PRESETS[0]?.accent ?? '',
+  accentSoft: ACCENT_PRESETS[0]?.accentSoft ?? '',
+  accentInk: ACCENT_PRESETS[0]?.accentInk ?? '',
   locations: [],
 };
 

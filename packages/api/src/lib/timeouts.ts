@@ -7,4 +7,11 @@ export const PROVIDER_TIMEOUT_MS = 8_000;
 /** Upstash rate-limit store — on the hot path of every public endpoint. */
 export const RATE_LIMIT_TIMEOUT_MS = 2_000;
 
-export const providerSignal = () => AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
+// `AbortSignal.timeout` exists in every runtime we deploy to (Node 20+), but
+// the Expo app type-checks this package with React Native's lib, which
+// doesn't declare it.
+type TimeoutCapable = { timeout(ms: number): AbortSignal };
+export const timeoutSignal = (ms: number): AbortSignal =>
+  (AbortSignal as unknown as TimeoutCapable).timeout(ms);
+
+export const providerSignal = () => timeoutSignal(PROVIDER_TIMEOUT_MS);

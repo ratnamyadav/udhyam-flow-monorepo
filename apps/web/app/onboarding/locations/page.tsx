@@ -1,93 +1,90 @@
 'use client';
 
 import { authClient } from '@udyamflow/auth/client';
-import { Button, Input, Label } from '@udyamflow/ui';
+import { formatZone } from '@udyamflow/tokens';
+import { Button, Field, Input, Select } from '@udyamflow/ui';
+import { Plus, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useRef, useState } from 'react';
 import { type OnboardingState, useOnboarding } from '@/components/onboarding/store';
-import { StepHeading, WizardFooter } from '@/components/onboarding/wizard-shell';
-import { browserTimezone, CURRENCIES, defaultCurrencyFor, timezoneOptions } from '@/lib/timezones';
+import { TimezoneSelect } from '@/components/onboarding/timezone-select';
+import { StepForm } from '@/components/onboarding/wizard-shell';
+import { errorCode, errorMessage } from '@/lib/errors';
+import { defaultCurrencyFor } from '@/lib/timezones';
 import { trpc } from '@/lib/trpc/react';
 
-type DraftLocation = OnboardingState['locations'][number];
+type SavedLocation = OnboardingState['locations'][number];
 
 const MIN_NAME = 2;
+const CURRENCY_LABEL = { INR: 'Indian rupees (₹)', USD: 'US dollars ($)' } as const;
+const CURRENCY_SHORT = { INR: 'rupees', USD: 'dollars' } as const;
 
 export default function StepLocations() {
   const router = useRouter();
   const { state, patch } = useOnboarding();
   const createOrg = trpc.onboarding.createOrganization.useMutation();
-
-  const initialTz = useMemo(() => browserTimezone(), []);
-  const tzOptions = useMemo(() => timezoneOptions(), []);
-  const [draftName, setDraftName] = useState('');
-  const [draftCity, setDraftCity] = useState('');
-  const [draftTz, setDraftTz] = useState(initialTz);
-  const [draftCurrency, setDraftCurrency] = useState<'USD' | 'INR'>(defaultCurrencyFor(initialTz));
-  const [draftError, setDraftError] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
+  const created = !!state.organizationId;
+  const draft = state.locationDraft;
   const locations = state.locations;
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
 
-  function draftToLocation(): DraftLocation {
+  const setDraft = (p: Partial<typeof draft>) => patch({ locationDraft: { ...draft, ...p } });
+
+  function draftToLocation(): SavedLocation {
     return {
       id: crypto.randomUUID(),
-      name: draftName.trim(),
-      address: draftCity.trim() || undefined,
-      timezone: draftTz,
-      currency: draftCurrency,
+      name: draft.name.trim(),
+      address: draft.address.trim() || undefined,
+      timezone: draft.timezone,
+      currency: draft.currency,
     };
   }
 
-  function addLocal() {
-    setDraftError(null);
-    if (draftName.trim().length < MIN_NAME) {
-      setDraftError(`Location name must be at least ${MIN_NAME} characters.`);
+  function clearDraft() {
+    // Next location most likely shares the zone and currency.
+    patch({ locationDraft: { ...draft, name: '', address: '' } });
+  }
+
+  function addAnother() {
+    if (draft.name.trim().length < MIN_NAME) {
+      setNameError('Enter a name for this location first.');
+      nameRef.current?.focus();
       return;
     }
-    patch({ locations: [...locations, draftToLocation()] });
-    setDraftName('');
-    setDraftCity('');
+    setNameError(null);
+    patch({
+      locations: [...locations, draftToLocation()],
+      locationDraft: { ...draft, name: '', address: '' },
+    });
+    nameRef.current?.focus();
   }
 
-  function removeLocal(id: string) {
-    patch({ locations: locations.filter((l) => l.id !== id) });
-  }
-
-  async function commit() {
+  async function submit() {
     setError(null);
-    if (!state.business || !state.slug) {
-      setError('Go back to step 1 and fill in business name + slug.');
-      return;
-    }
-
-    if (state.organizationId) {
-      // Already created (e.g. the user came back from the Ready step) — don't
-      // create a second workspace.
+    if (created) {
+      // Already created (the owner came back from Ready): don't make a second one.
       router.push('/onboarding/ready');
       return;
     }
 
-    // Auto-include any in-flight draft so the user doesn't lose it.
-    const trimmedDraft = draftName.trim();
-    if (trimmedDraft.length > 0 && trimmedDraft.length < MIN_NAME) {
-      setError(`Location name must be at least ${MIN_NAME} characters.`);
+    const typed = draft.name.trim();
+    if (
+      (typed.length > 0 && typed.length < MIN_NAME) ||
+      (typed.length === 0 && !locations.length)
+    ) {
+      setNameError(
+        typed.length === 0
+          ? 'Enter the name of the place you take bookings.'
+          : `Use at least ${MIN_NAME} characters.`,
+      );
+      nameRef.current?.focus();
       return;
     }
-    const allLocations = trimmedDraft.length > 0 ? [...locations, draftToLocation()] : locations;
+    setNameError(null);
+    const all = typed ? [...locations, draftToLocation()] : locations;
 
-    if (allLocations.length === 0) {
-      setError('Add at least one location.');
-      return;
-    }
-    const short = allLocations.find((l) => l.name.trim().length < MIN_NAME);
-    if (short) {
-      setError(`Location names must be at least ${MIN_NAME} characters.`);
-      return;
-    }
-
-    setSubmitting(true);
     try {
       // One atomic call: org + owner membership + settings + brand + locations.
       // The server also makes it the active org on this session.
@@ -103,7 +100,7 @@ export default function StepLocations() {
           fontDisplay: state.fontDisplay,
           logoText: state.logoText.slice(0, 4) || undefined,
         },
-        locations: allLocations.map((l) => ({
+        locations: all.map((l) => ({
           name: l.name.trim(),
           address: l.address,
           timezone: l.timezone,
@@ -111,9 +108,8 @@ export default function StepLocations() {
         })),
       });
 
-      patch({ organizationId, locations: allLocations });
-      setDraftName('');
-      setDraftCity('');
+      patch({ organizationId, locations: all });
+      clearDraft();
 
       // Refresh the client session cache so the new org shows as active.
       // Harmless if it fails — the server already activated it.
@@ -124,138 +120,120 @@ export default function StepLocations() {
 
       router.push('/onboarding/ready');
     } catch (e) {
-      // Booking URL already taken: fix it where it was typed, not here.
-      if (
-        e &&
-        typeof e === 'object' &&
-        'data' in e &&
-        (e.data as { code?: string } | undefined)?.code === 'CONFLICT'
-      ) {
+      // Booking link taken since step 1: fix it where it was typed.
+      if (errorCode(e) === 'CONFLICT') {
         patch({
-          slugError: e instanceof Error ? e.message : 'That booking URL is taken.',
-          locations: allLocations,
+          slugError: 'Someone took this booking link a moment ago.',
+          slugEdited: true,
         });
         router.push('/onboarding/account');
         return;
       }
-      setError(e instanceof Error ? e.message : 'Could not create workspace');
-    } finally {
-      setSubmitting(false);
+      setError(errorMessage(e, "We couldn't create your workspace. Try again."));
     }
   }
 
   return (
-    <>
-      <div className="flex-1 px-4 sm:px-8 lg:px-20 py-8 sm:py-16 overflow-auto">
-        <StepHeading
-          kicker="04 / Locations"
-          title="Where do you take bookings?"
-          subtitle="Add your physical or virtual locations. Each has its own timezone and currency, and its own bookable resources with their own working hours."
-        />
-
-        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px] gap-10 max-w-[920px]">
-          <div className="space-y-3">
-            {locations.map((l) => (
-              <div
-                key={l.id}
-                className="flex items-center justify-between bg-surface border border-border rounded-lg px-4 py-3.5"
-              >
-                <div>
-                  <div className="text-[14px] font-medium text-ink">{l.name}</div>
-                  <div className="text-xs text-ink-mute">
-                    {l.address ?? '—'} · <span className="font-mono">{l.timezone}</span> ·{' '}
-                    <span className="font-mono">{l.currency}</span>
-                  </div>
-                </div>
-                <button
+    <StepForm
+      step="locations"
+      title="Where do you take bookings?"
+      subtitle="Add the place customers come to, or an online practice. Each location has its own timezone, currency, team and hours."
+      submitLabel={created ? 'Continue' : 'Create workspace'}
+      pending={createOrg.isPending}
+      error={error}
+      onSubmit={submit}
+    >
+      {locations.length ? (
+        <ul className="mb-6 max-w-lg divide-y divide-border rounded-[var(--radius-container)] border border-border bg-surface">
+          {locations.map((l) => (
+            <li key={l.id} className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <p className="truncate font-medium text-ink">{l.name}</p>
+                <p className="truncate text-sm text-ink-mute">
+                  {[l.address, formatZone(l.timezone), CURRENCY_SHORT[l.currency]]
+                    .filter(Boolean)
+                    .join(', ')}
+                </p>
+              </div>
+              {created ? null : (
+                <Button
                   type="button"
-                  className="text-xs text-ink-soft hover:text-danger"
-                  onClick={() => removeLocal(l.id)}
-                  disabled={!!state.organizationId}
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Remove ${l.name}`}
+                  onClick={() => patch({ locations: locations.filter((x) => x.id !== l.id) })}
                 >
-                  Remove
-                </button>
-              </div>
-            ))}
-            {locations.length === 0 && (
-              <div className="text-xs text-ink-soft px-1 italic">
-                You haven't added any locations yet — use the form on the right.
-              </div>
-            )}
-          </div>
+                  <X aria-hidden />
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
-          <div className="bg-surface border border-border rounded-xl p-5 space-y-3 h-fit">
-            <div className="text-xs uppercase tracking-wider text-ink-mute font-medium font-mono">
-              Add location
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="lname">Name</Label>
-              <Input
-                id="lname"
-                placeholder="e.g. Powai Clinic"
-                value={draftName}
-                onChange={(e) => setDraftName(e.target.value)}
+      {created ? (
+        <p className="text-base text-ink-mute">
+          Your workspace is created. Add more locations later in Settings.
+        </p>
+      ) : (
+        <fieldset className="max-w-lg space-y-5">
+          <legend className="mb-4 font-display text-lg font-semibold text-ink">
+            {locations.length ? 'Another location' : 'Your location'}
+            {locations.length ? (
+              <span className="font-sans text-sm font-normal text-ink-soft"> (optional)</span>
+            ) : null}
+          </legend>
+          <Field
+            label="Name"
+            error={nameError ?? undefined}
+            hint="As customers know it, e.g. Baner or Main branch."
+          >
+            <Input
+              ref={nameRef}
+              name="location-name"
+              value={draft.name}
+              onChange={(e) => {
+                setDraft({ name: e.target.value });
+                if (nameError) setNameError(null);
+              }}
+              placeholder="e.g. Baner"
+            />
+          </Field>
+          <Field label="Address" optional hint="Shown on your booking page.">
+            <Input
+              name="location-address"
+              autoComplete="street-address"
+              value={draft.address}
+              onChange={(e) => setDraft({ address: e.target.value })}
+            />
+          </Field>
+          <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_200px]">
+            <Field label="Timezone">
+              <TimezoneSelect
+                name="location-timezone"
+                value={draft.timezone}
+                onChange={(timezone) =>
+                  setDraft({ timezone, currency: defaultCurrencyFor(timezone) })
+                }
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="laddr">Address (optional)</Label>
-              <Input
-                id="laddr"
-                placeholder="e.g. Mumbai"
-                value={draftCity}
-                onChange={(e) => setDraftCity(e.target.value)}
-              />
-            </div>
-            <div className="grid grid-cols-[minmax(0,1fr)_96px] gap-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="ltz">Timezone</Label>
-                <select
-                  id="ltz"
-                  className="w-full text-[13px] bg-surface border border-border rounded-md px-2.5 py-1.5 text-ink"
-                  value={draftTz}
-                  onChange={(e) => {
-                    setDraftTz(e.target.value);
-                    setDraftCurrency(defaultCurrencyFor(e.target.value));
-                  }}
-                >
-                  {tzOptions.map((tz) => (
-                    <option key={tz} value={tz}>
-                      {tz}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="lcur">Currency</Label>
-                <select
-                  id="lcur"
-                  className="w-full text-[13px] bg-surface border border-border rounded-md px-2.5 py-1.5 text-ink"
-                  value={draftCurrency}
-                  onChange={(e) => setDraftCurrency(e.target.value as 'USD' | 'INR')}
-                >
-                  {CURRENCIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            {draftError && <div className="text-[12px] text-danger">{draftError}</div>}
-            <Button onClick={addLocal} variant="outline" className="w-full">
-              Add location
-            </Button>
+            </Field>
+            <Field label="Prices in">
+              <Select
+                name="location-currency"
+                value={draft.currency}
+                onChange={(e) => setDraft({ currency: e.target.value as 'USD' | 'INR' })}
+              >
+                <option value="INR">{CURRENCY_LABEL.INR}</option>
+                <option value="USD">{CURRENCY_LABEL.USD}</option>
+              </Select>
+            </Field>
           </div>
-        </div>
-      </div>
-      <WizardFooter
-        step="locations"
-        prevHref="/onboarding/brand"
-        nextLabel={state.organizationId ? 'Continue' : 'Create workspace'}
-        onNext={commit}
-        pending={submitting}
-        error={error}
-      />
-    </>
+          <Button type="button" variant="outline" onClick={addAnother}>
+            <Plus aria-hidden />
+            Add another location
+          </Button>
+        </fieldset>
+      )}
+    </StepForm>
   );
 }

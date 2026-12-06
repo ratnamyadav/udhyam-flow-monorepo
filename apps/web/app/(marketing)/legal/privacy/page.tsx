@@ -3,14 +3,14 @@ import Link from 'next/link';
 import { LEGAL_CONTACT_EMAIL, LEGAL_ENTITY, LegalPage } from '@/components/marketing/legal-page';
 
 export const metadata: Metadata = {
-  title: 'Privacy Policy — UdyamFlow',
+  title: 'Privacy policy',
   description: 'How UdyamFlow collects, uses and protects personal data.',
 };
 
 export default function PrivacyPage() {
   return (
     <LegalPage
-      title="Privacy Policy"
+      title="Privacy policy"
       updated="25 November 2026"
       intro={
         <>

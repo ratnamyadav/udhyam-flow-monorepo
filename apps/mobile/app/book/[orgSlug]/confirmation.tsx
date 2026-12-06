@@ -1,19 +1,28 @@
+import Feather from '@expo/vector-icons/Feather';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { type ReactNode, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
-import { type BrandColors, BrandHeader, useTenantBranding } from '../../../lib/branding';
-import { formatDateTime, formatMoney, formatTime } from '../../../lib/format';
-import { errorMessage, trpc } from '../../../lib/trpc';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, ActivityIndicator, Animated, View } from 'react-native';
+import { Screen, ScreenHeader } from '@/components/screen';
+import { Text } from '@/components/text';
+import { Button, Card, DetailRow, type IconName, Notice } from '@/components/ui';
+import { BrandHeader, useTenantBranding } from '@/lib/branding';
+import { formatDay, formatMoney, formatTime, formatTimeRange, formatZone } from '@/lib/format';
+import { haptic } from '@/lib/haptics';
+import { colors as theme } from '@/lib/theme';
+import { errorMessage, trpc } from '@/lib/trpc';
 
-// Post-create confirmation. `booking` + `ref` come from query params (also
-// when the app is opened from the web return URL
-// https://udyamflow.com/book/<slug>/confirmation?booking=<id>). For paid
-// bookings we poll booking.publicStatus until the payment webhook moves the
-// booking out of `pending_payment`.
+// After booking. `booking` + `ref` come from the route (also when the app
+// opens from the gateway's return URL
+// https://udyamflow.com/book/<slug>/confirmation?booking=<id>), `pay=1` when
+// the booking still needs paying. The status comes only from the server:
+// "You're booked" is shown only when it says confirmed. For paid bookings we
+// open checkout once, then poll until the payment webhook lands.
 
 const POLL_MS = 3_000;
 const POLL_WINDOW_MS = 2 * 60_000;
+
+type Tone = 'ok' | 'wait' | 'bad';
 
 export default function ConfirmationScreen() {
   const router = useRouter();
@@ -21,11 +30,8 @@ export default function ConfirmationScreen() {
     orgSlug,
     booking: bookingId,
     ref,
-  } = useLocalSearchParams<{
-    orgSlug: string;
-    booking?: string;
-    ref?: string;
-  }>();
+    pay,
+  } = useLocalSearchParams<{ orgSlug: string; booking?: string; ref?: string; pay?: string }>();
   const [pollStartedAt, setPollStartedAt] = useState(() => Date.now());
   const [pollTimedOut, setPollTimedOut] = useState(false);
   useEffect(() => {
@@ -50,22 +56,37 @@ export default function ConfirmationScreen() {
   );
   const createCheckout = trpc.payment.createCheckout.useMutation();
   const { branding, colors } = useTenantBranding(orgSlug);
+  const [inBrowser, setInBrowser] = useState(false);
 
   const data = status.data;
-  const reference = data?.referenceCode ?? ref ?? '——————';
+  const reference = data?.referenceCode ?? ref ?? null;
 
-  async function payNow() {
+  async function openCheckout() {
     if (!bookingId) return;
     try {
       const { redirectUrl } = await createCheckout.mutateAsync({ bookingId });
-      await WebBrowser.openBrowserAsync(redirectUrl);
+      setInBrowser(true);
+      // Resolves when the customer closes the browser, or when the gateway's
+      // return link reopens the app (the root layout dismisses the browser).
+      await WebBrowser.openBrowserAsync(redirectUrl, { createTask: false });
     } catch {
       // Shown via createCheckout.error (e.g. the hold already expired).
     } finally {
+      setInBrowser(false);
       setPollStartedAt(Date.now());
       void status.refetch();
     }
   }
+
+  // Straight from "Continue to pay": open checkout once, as soon as we know
+  // the booking is still waiting for payment.
+  const autoOpened = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: one-shot; openCheckout reads current state
+  useEffect(() => {
+    if (pay !== '1' || autoOpened.current || !data) return;
+    autoOpened.current = true;
+    if (data.status === 'pending_payment' && data.paymentStatus !== 'failed') void openCheckout();
+  }, [pay, data]);
 
   function checkAgain() {
     setPollStartedAt(Date.now());
@@ -75,86 +96,107 @@ export default function ConfirmationScreen() {
   const bookAgain = () => router.replace(orgSlug ? `/book/${orgSlug}` : '/book');
 
   // ---------------------------------------------------------------------------
-  let view: {
-    badge: string;
-    title: string;
-    body: string;
-    tone: 'ok' | 'wait' | 'bad';
-  };
+  let view: { icon: IconName | null; title: string; body: string; tone: Tone };
   let actions: ReactNode = null;
 
-  if (!bookingId || (!data && !status.isLoading)) {
-    // No id (or status unavailable) — show what we know from the URL.
+  if (!bookingId) {
     view = {
-      badge: '✓',
-      title: "You're booked.",
-      body: status.error
-        ? `We couldn't load the latest status (${errorMessage(status.error)}). Keep your reference handy.`
-        : 'Show this reference if you need to check in.',
-      tone: 'ok',
+      icon: 'help-circle',
+      title: "Couldn't check your booking",
+      body: 'This link is missing the booking details. Check the confirmation message the business sent you.',
+      tone: 'bad',
     };
+  } else if (!data && status.isLoading) {
+    view = { icon: null, title: 'Checking your booking…', body: '', tone: 'wait' };
   } else if (!data) {
-    view = { badge: '…', title: 'Checking your booking…', body: '', tone: 'wait' };
+    // M1: never claim it's booked when we couldn't confirm that.
+    view = {
+      icon: 'wifi-off',
+      title: "Couldn't check your booking",
+      body: `${errorMessage(status.error)} Your booking may still have gone through, so keep your reference handy.`,
+      tone: 'bad',
+    };
+    actions = (
+      <Button
+        tone="primary"
+        tenant={colors}
+        icon="refresh-cw"
+        label="Try again"
+        busy={status.isFetching}
+        busyLabel="Checking…"
+        onPress={checkAgain}
+      />
+    );
   } else if (data.status === 'confirmed' || data.status === 'completed') {
     view = {
-      badge: '✓',
-      title: "You're booked.",
+      icon: 'check',
+      title: "You're booked",
       body:
         data.paymentStatus === 'paid'
           ? 'Payment received. A confirmation is on its way.'
-          : 'A confirmation is on its way. Show this reference if you need to check in.',
+          : data.amountCents
+            ? `A confirmation is on its way. Pay ${formatMoney(data.amountCents, data.currency)} at your visit.`
+            : 'A confirmation is on its way.',
       tone: 'ok',
     };
   } else if (data.status === 'pending_payment' && data.paymentStatus === 'failed') {
     view = {
-      badge: '!',
-      title: 'Payment failed',
+      icon: 'alert-circle',
+      title: "Payment didn't go through",
       body: data.holdExpiresAt
-        ? `Your slot is held until ${formatTime(data.holdExpiresAt, data.timezone)}. Try paying again.`
+        ? `Your time is held until ${formatTime(data.holdExpiresAt, data.timezone)}. Try paying again.`
         : 'Try paying again.',
       tone: 'bad',
     };
     actions = (
-      <PrimaryButton
-        colors={colors}
-        label="Try payment again"
-        onPress={payNow}
+      <Button
+        tone="primary"
+        tenant={colors}
+        label={`Pay ${formatMoney(data.amountCents, data.currency)}`}
+        onPress={() => void openCheckout()}
         busy={createCheckout.isPending}
+        busyLabel="Opening payment…"
       />
     );
   } else if (data.status === 'pending_payment') {
     view = {
-      badge: '…',
-      title: pollTimedOut ? 'Still waiting for payment' : 'Waiting for payment…',
+      icon: null,
+      title: inBrowser
+        ? 'Finish paying in the browser'
+        : pollTimedOut
+          ? 'Still waiting for payment'
+          : 'Waiting for payment…',
       body: pollTimedOut
-        ? "We haven't seen your payment yet. If you paid, it can take a moment — check again, or reopen the payment page."
-        : `Complete payment in the browser${
+        ? "We haven't seen your payment yet. If you paid, it can take a moment. Check again, or reopen the payment page."
+        : `Pay ${formatMoney(data.amountCents, data.currency)}${
             data.holdExpiresAt ? ` before ${formatTime(data.holdExpiresAt, data.timezone)}` : ''
-          } to confirm your slot.`,
+          } to confirm your time.`,
       tone: 'wait',
     };
     actions = (
       <>
-        <PrimaryButton
-          colors={colors}
+        <Button
+          tone="primary"
+          tenant={colors}
           label="Open payment page"
-          onPress={payNow}
+          onPress={() => void openCheckout()}
           busy={createCheckout.isPending}
+          busyLabel="Opening payment…"
         />
-        {pollTimedOut ? <SecondaryButton label="Check again" onPress={checkAgain} /> : null}
+        {pollTimedOut ? <Button label="Check again" onPress={checkAgain} /> : null}
       </>
     );
   } else if (data.status === 'expired') {
     view = {
-      badge: '×',
+      icon: 'clock',
       title: 'Your hold expired',
-      body: "Payment wasn't completed in time, so the slot was released. Pick a new time to book again.",
+      body: "Payment wasn't completed in time, so the time was released. Pick a new time to book again.",
       tone: 'bad',
     };
-    actions = <PrimaryButton colors={colors} label="Pick a new time" onPress={bookAgain} />;
+    actions = <Button tone="primary" tenant={colors} label="Pick a new time" onPress={bookAgain} />;
   } else if (data.status === 'cancelled') {
     view = {
-      badge: '×',
+      icon: 'x',
       title: 'Booking cancelled',
       body:
         data.paymentStatus === 'refunded' || data.paymentStatus === 'partially_refunded'
@@ -162,128 +204,180 @@ export default function ConfirmationScreen() {
           : 'This booking was cancelled.',
       tone: 'bad',
     };
-    actions = <PrimaryButton colors={colors} label="Book again" onPress={bookAgain} />;
+    actions = <Button tone="primary" tenant={colors} label="Book again" onPress={bookAgain} />;
   } else {
-    view = { badge: '•', title: 'Booking', body: `Status: ${data.status}`, tone: 'wait' };
+    view = {
+      icon: 'info',
+      title: 'Your booking',
+      body: 'Contact the business if anything about it looks wrong.',
+      tone: 'wait',
+    };
   }
 
   const polling =
     data?.status === 'pending_payment' && !pollTimedOut && data.paymentStatus !== 'failed';
 
   return (
-    <ScrollView
-      className="flex-1 bg-bg"
-      contentContainerClassName="flex-grow items-center justify-center px-8 py-16"
+    <Screen
+      width="form"
+      header={
+        <ScreenHeader
+          back
+          backHref={orgSlug ? `/book/${orgSlug}` : '/book'}
+          backLabel="Back to booking page"
+          onBack={bookAgain}
+        />
+      }
     >
       {branding ? (
-        <View className="self-stretch mb-10">
+        <View className="mb-8">
           <BrandHeader branding={branding} colors={colors} />
         </View>
       ) : null}
-      <View
-        className={`w-12 h-12 items-center justify-center mb-5 ${
-          view.tone === 'bad' ? 'bg-danger' : view.tone === 'wait' ? 'bg-surface-mute' : ''
-        }`}
-        style={[
-          { borderRadius: colors.radius },
-          view.tone === 'ok' ? { backgroundColor: colors.accent } : null,
-        ]}
+
+      <StatusMark
+        tone={view.tone}
+        icon={view.icon}
+        spinning={polling || (!data && status.isLoading)}
+        accent={colors.accent}
+        accentFg={colors.accentFg}
+        radius={colors.radius}
+      />
+
+      <Text
+        accessibilityRole="header"
+        accessibilityLiveRegion="polite"
+        className="text-3xl font-display font-bold text-ink mt-5"
       >
-        {polling ? (
-          <ActivityIndicator color="#1a1815" />
-        ) : (
-          <Text
-            className={`text-xl font-semibold ${
-              view.tone === 'wait' ? 'text-ink' : view.tone === 'bad' ? 'text-bg' : ''
-            }`}
-            style={view.tone === 'ok' ? { color: colors.accentFg } : undefined}
-          >
-            {view.badge}
-          </Text>
-        )}
-      </View>
-      <Text className="text-3xl font-semibold text-ink text-center" accessibilityRole="header">
         {view.title}
       </Text>
-      {view.body ? (
-        <Text className="text-sm text-ink-mute mt-3 text-center leading-relaxed">{view.body}</Text>
-      ) : null}
+      {view.body ? <Text className="text-base text-ink-mute mt-2">{view.body}</Text> : null}
 
-      <View className="mt-7 self-stretch bg-surface border border-border rounded-xl px-5 py-3.5">
-        <Text className="text-[11px] uppercase tracking-wider text-ink-mute font-mono">
-          Reference
-        </Text>
-        <Text className="text-lg font-mono text-ink mt-1">{reference}</Text>
-        {data ? (
-          <View className="mt-3 gap-1">
-            <Text className="text-sm text-ink">
-              {formatDateTime(data.slotStart, data.timezone)}–
-              {formatTime(data.slotEnd, data.timezone)}
-            </Text>
-            <Text className="text-xs text-ink-mute">
-              {[data.serviceName, data.resourceName, data.orgName].filter(Boolean).join(' · ')}
-            </Text>
-            <Text className="text-xs text-ink-mute font-mono">{data.timezone}</Text>
-            {data.amountCents ? (
-              <Text className="text-xs text-ink-mute">
-                {formatMoney(data.amountCents, data.currency)}
+      <View className="mt-7">
+        <Card>
+          {reference ? (
+            <>
+              <Text className="text-sm text-ink-mute">Reference</Text>
+              <Text
+                selectable
+                className="text-2xl font-display font-semibold text-ink tracking-wider"
+              >
+                {reference}
               </Text>
-            ) : null}
-          </View>
-        ) : null}
+            </>
+          ) : null}
+          {data ? (
+            <View className={reference ? 'mt-3 border-t border-border pt-1' : ''}>
+              <DetailRow label="Date" value={formatDay(data.slotStart, data.timezone)} />
+              <DetailRow
+                label="Time"
+                value={`${formatTimeRange(data.slotStart, data.slotEnd, data.timezone)}, ${formatZone(data.timezone)}`}
+              />
+              {data.serviceName ? <DetailRow label="For" value={data.serviceName} /> : null}
+              <DetailRow label="With" value={data.resourceName} />
+              <DetailRow label="At" value={data.orgName} />
+              {data.amountCents ? (
+                <DetailRow label="Price" value={formatMoney(data.amountCents, data.currency)} />
+              ) : null}
+            </View>
+          ) : null}
+        </Card>
       </View>
 
-      {createCheckout.error ? (
-        <Text className="text-sm text-danger mt-4 text-center">
-          {errorMessage(createCheckout.error)}
-        </Text>
+      {data?.meetingUrl && (data.status === 'confirmed' || data.status === 'completed') ? (
+        <View className="mt-3">
+          <Button
+            label="Open video room"
+            icon="video"
+            onPress={() => void WebBrowser.openBrowserAsync(data.meetingUrl!)}
+          />
+        </View>
       ) : null}
 
-      {actions ? <View className="mt-6 self-stretch gap-2">{actions}</View> : null}
+      {createCheckout.error ? (
+        <View className="mt-4">
+          <Notice tone="danger">{errorMessage(createCheckout.error)}</Notice>
+        </View>
+      ) : null}
 
-      <Pressable
-        onPress={() => router.replace('/book')}
-        className="mt-8 px-5 py-2.5 bg-surface border border-border rounded-md"
-      >
-        <Text className="text-ink font-medium">Book another</Text>
-      </Pressable>
-    </ScrollView>
+      {actions ? <View className="mt-6 gap-2">{actions}</View> : null}
+
+      {view.tone === 'ok' ? (
+        <View className="mt-6">
+          <Button label="Book another appointment" onPress={bookAgain} />
+        </View>
+      ) : null}
+    </Screen>
   );
 }
 
-function PrimaryButton({
-  label,
-  onPress,
-  busy,
-  colors,
+// The one orchestrated moment: when the booking is confirmed the mark
+// settles in (scale + fade). Reduce Motion shows it in place.
+function StatusMark({
+  tone,
+  icon,
+  spinning,
+  accent,
+  accentFg,
+  radius,
 }: {
-  label: string;
-  onPress: () => void;
-  busy?: boolean;
-  colors: BrandColors;
+  tone: Tone;
+  icon: IconName | null;
+  spinning: boolean;
+  accent: string;
+  accentFg: string;
+  radius: number;
 }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={busy}
-      accessibilityRole="button"
-      className={`py-3.5 active:opacity-90 ${busy ? 'opacity-60' : ''}`}
-      style={{ backgroundColor: colors.accent, borderRadius: colors.radius }}
-    >
-      <Text className="text-center font-medium" style={{ color: colors.accentFg }}>
-        {busy ? 'Opening…' : label}
-      </Text>
-    </Pressable>
-  );
-}
+  const settle = useRef(new Animated.Value(tone === 'ok' ? 0 : 1)).current;
+  useEffect(() => {
+    if (tone !== 'ok') {
+      settle.setValue(1);
+      return;
+    }
+    haptic.success();
+    void AccessibilityInfo.isReduceMotionEnabled().then((reduce) => {
+      if (reduce) return settle.setValue(1);
+      settle.setValue(0);
+      Animated.spring(settle, {
+        toValue: 1,
+        friction: 6,
+        tension: 80,
+        useNativeDriver: true,
+      }).start();
+    });
+  }, [tone, settle]);
 
-function SecondaryButton({ label, onPress }: { label: string; onPress: () => void }) {
+  const bg =
+    tone === 'ok'
+      ? { backgroundColor: accent }
+      : tone === 'bad'
+        ? { backgroundColor: theme.dangerSoft }
+        : { backgroundColor: theme.surfaceMute };
+  const fg = tone === 'ok' ? accentFg : tone === 'bad' ? theme.danger : theme.ink;
   return (
-    <Pressable
-      onPress={onPress}
-      className="bg-surface border border-border rounded-md py-3.5 active:opacity-90"
+    <Animated.View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={[
+        {
+          width: 56,
+          height: 56,
+          borderRadius: Math.min(radius * 2, 28),
+          alignItems: 'center',
+          justifyContent: 'center',
+        },
+        bg,
+        {
+          opacity: settle,
+          transform: [{ scale: settle.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] }) }],
+        },
+      ]}
     >
-      <Text className="text-ink text-center font-medium">{label}</Text>
-    </Pressable>
+      {spinning || !icon ? (
+        <ActivityIndicator color={fg} />
+      ) : (
+        <Feather name={icon} size={28} color={fg} />
+      )}
+    </Animated.View>
   );
 }

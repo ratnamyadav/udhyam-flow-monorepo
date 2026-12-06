@@ -1,109 +1,197 @@
 'use client';
 
 import { env } from '@udyamflow/env/next';
-import { Input, Label } from '@udyamflow/ui';
-import { useEffect } from 'react';
-import { useOnboarding } from '@/components/onboarding/store';
-import { StepHeading, WizardFooter } from '@/components/onboarding/wizard-shell';
+import { Field, Input, Notice, Spinner } from '@udyamflow/ui';
+import { Check } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
+import { SLUG_RE, slugify, useOnboarding } from '@/components/onboarding/store';
+import { StepForm } from '@/components/onboarding/wizard-shell';
+import { trpc } from '@/lib/trpc/react';
 
-function slugify(s: string) {
-  return s
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
-
-// What customers will visit — shown next to the slug so it's clear what
-// the URL becomes.
+// What customers will visit — shown in front of the link field so it's clear
+// what the address becomes.
 const BOOKING_URL_PREFIX = `${(env.NEXT_PUBLIC_APP_URL ?? 'https://udyamflow.com').replace(/^https?:\/\//, '').replace(/\/+$/, '')}/book/`;
 
-export default function StepAccount() {
-  const { state, patch, reset } = useOnboarding();
-
-  // Derive slug from business name once, until the user customises it.
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
   useEffect(() => {
-    if (state.business && !state.slug) patch({ slug: slugify(state.business) });
-  }, [state.business, state.slug, patch]);
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
 
-  // Mirrors the server's slug rule (no leading/trailing/double dashes).
-  const canContinue =
-    state.business.trim().length >= 2 &&
-    state.slug.length >= 2 &&
-    /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(state.slug);
+function slugProblem(slug: string): string | null {
+  if (slug.length < 2) return 'Use at least 2 characters.';
+  if (!SLUG_RE.test(slug)) return 'Use lowercase letters, numbers and single dashes.';
+  return null;
+}
+
+export default function StepAccount() {
+  const router = useRouter();
+  const { state, patch, markDone, reset } = useOnboarding();
+  const created = !!state.organizationId;
+  const [errors, setErrors] = useState<{ business?: string; slug?: string }>({});
+  const businessRef = useRef<HTMLInputElement>(null);
+  const slugRef = useRef<HTMLInputElement>(null);
+
+  const debounced = useDebounced(state.slug, 400);
+  const checkable = !created && !slugProblem(debounced);
+  const check = trpc.onboarding.slugAvailable.useQuery(
+    { slug: debounced },
+    { enabled: checkable, staleTime: 30_000, retry: false },
+  );
+  const settled = debounced === state.slug && !check.isFetching;
+  const taken = settled && check.data?.available === false;
+  const suggestion = taken ? check.data?.suggestion : null;
+
+  function onBusiness(value: string) {
+    // Keep following the name until the owner edits the link themselves.
+    patch(
+      state.slugEdited
+        ? { business: value }
+        : { business: value, slug: slugify(value), slugError: undefined },
+    );
+    if (errors.business) setErrors((e) => ({ ...e, business: undefined }));
+  }
+
+  function onSlug(value: string) {
+    const next = value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+/, '')
+      .slice(0, 60);
+    // Clearing the field hands it back to the business name.
+    patch({ slug: next, slugEdited: next.length > 0, slugError: undefined });
+    if (errors.slug) setErrors((e) => ({ ...e, slug: undefined }));
+  }
+
+  function submit() {
+    if (created) {
+      router.push('/onboarding/template');
+      return;
+    }
+    const slug = slugify(state.slug);
+    const next = {
+      business: state.business.trim().length < 2 ? 'Enter your business name.' : undefined,
+      slug: slugProblem(slug) ?? (taken ? 'This booking link is taken.' : undefined),
+    };
+    setErrors(next);
+    if (next.business) return businessRef.current?.focus();
+    if (next.slug) return slugRef.current?.focus();
+    markDone('account', { slug, business: state.business.trim() });
+    router.push('/onboarding/template');
+  }
+
+  const slugError =
+    errors.slug ?? state.slugError ?? (taken ? 'This booking link is taken.' : undefined);
+
+  let status: React.ReactNode = 'Lowercase letters, numbers and dashes.';
+  if (!created && !slugProblem(state.slug)) {
+    if (!settled) {
+      status = (
+        <span className="inline-flex items-center gap-1.5">
+          <Spinner className="size-3" /> Checking
+        </span>
+      );
+    } else if (check.data?.available) {
+      status = (
+        <span className="inline-flex items-center gap-1.5 font-medium text-success">
+          <Check aria-hidden className="size-3.5" /> Available
+        </span>
+      );
+    } else if (check.isError) {
+      status =
+        "We couldn't check this link right now. We'll check again when you create the workspace.";
+    }
+  }
 
   return (
-    <>
-      <div className="flex-1 px-4 sm:px-8 lg:px-20 py-8 sm:py-16 overflow-auto">
-        <StepHeading
-          kicker="01 / Account"
-          title="Let's set up your workspace"
-          subtitle="A few basics. We'll guess as much as we can later from your template choice."
-        />
-        {state.organizationId && (
-          <div className="mb-6 max-w-[460px] bg-surface border border-border rounded-md px-3 py-2 text-[12px] text-ink-mute flex items-center justify-between gap-3">
-            <span>
-              You already created <span className="font-mono text-ink">{state.slug}</span> in this
-              session.
-            </span>
-            <button type="button" className="text-ink underline underline-offset-2" onClick={reset}>
-              Start another
+    <StepForm
+      step="account"
+      title="Name your business"
+      subtitle="Customers see this name on your booking page. The booking link is the address you share."
+      onSubmit={submit}
+    >
+      {created ? (
+        <Notice
+          className="mb-6"
+          title={`You've already created ${state.business || 'this workspace'}`}
+          action={
+            <button
+              type="button"
+              onClick={reset}
+              className="min-h-11 text-sm font-medium text-ink underline underline-offset-4 sm:min-h-9"
+            >
+              Set up another
             </button>
-          </div>
-        )}
-        <div className="grid gap-5 max-w-[460px]">
-          <div className="space-y-1.5">
-            <Label htmlFor="business">Business name</Label>
+          }
+        >
+          Change its name and link later in Settings.
+        </Notice>
+      ) : null}
+      <fieldset disabled={created} className="grid max-w-lg gap-6">
+        <Field label="Business name" error={errors.business}>
+          <Input
+            ref={businessRef}
+            name="business"
+            autoComplete="organization"
+            autoFocus={!created}
+            value={state.business}
+            onChange={(e) => onBusiness(e.target.value)}
+            placeholder="e.g. Sahyadri Physio"
+          />
+        </Field>
+        <Field
+          label="Booking link"
+          error={
+            slugError ? (
+              <span aria-live="polite">
+                {slugError}
+                {suggestion ? (
+                  <>
+                    {' '}
+                    Try{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSlug(suggestion);
+                        slugRef.current?.focus();
+                      }}
+                      className="font-semibold text-ink underline underline-offset-2"
+                    >
+                      {suggestion}
+                    </button>
+                  </>
+                ) : null}
+              </span>
+            ) : undefined
+          }
+          hint={<span aria-live="polite">{status}</span>}
+        >
+          <div className="flex min-w-0 items-stretch overflow-hidden rounded-[var(--radius-control)] border border-border-strong bg-surface focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus has-[[aria-invalid=true]]:border-danger">
+            <span className="hidden shrink-0 items-center border-r border-border bg-surface-mute px-3 text-sm text-ink-mute sm:flex">
+              {BOOKING_URL_PREFIX}
+            </span>
             <Input
-              id="business"
-              value={state.business}
-              onChange={(e) => patch({ business: e.target.value })}
-              placeholder="e.g. Patel Family Clinic"
+              ref={slugRef}
+              name="slug"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              value={state.slug}
+              onChange={(e) => onSlug(e.target.value)}
+              onBlur={() => state.slug && patch({ slug: slugify(state.slug) })}
+              className="min-w-0 flex-1 rounded-none border-0 outline-none focus-visible:outline-none"
             />
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="slug">Booking page URL</Label>
-            <div className="flex items-center gap-1 text-[14px]">
-              <span className="text-ink-mute font-mono">{BOOKING_URL_PREFIX}</span>
-              <Input
-                id="slug"
-                value={state.slug}
-                // Keep a trailing dash while typing; tidy it up on blur.
-                onChange={(e) =>
-                  patch({
-                    slug: e.target.value
-                      .toLowerCase()
-                      .replace(/[^a-z0-9]+/g, '-')
-                      .replace(/^-+/, ''),
-                    slugError: undefined,
-                  })
-                }
-                aria-invalid={state.slugError ? true : undefined}
-                aria-describedby="slug-help"
-                onBlur={() => patch({ slug: slugify(state.slug) })}
-                className="flex-1 font-mono"
-              />
-            </div>
-            <div
-              id="slug-help"
-              role={state.slugError ? 'alert' : undefined}
-              className={`text-xs ${state.slugError ? 'text-danger' : 'text-ink-soft'}`}
-            >
-              {state.slugError ?? 'Lowercase letters, numbers, and dashes only.'}
-            </div>
-          </div>
-        </div>
-      </div>
-      <WizardFooter
-        step="account"
-        nextHref="/onboarding/template"
-        nextDisabled={!canContinue}
-        error={
-          canContinue || (!state.business && !state.slug)
-            ? null
-            : 'Business name and booking URL need at least 2 characters.'
-        }
-      />
-    </>
+          <p className="truncate text-xs text-ink-soft sm:hidden">
+            {BOOKING_URL_PREFIX}
+            <span className="text-ink">{state.slug || 'your-link'}</span>
+          </p>
+        </Field>
+      </fieldset>
+    </StepForm>
   );
 }

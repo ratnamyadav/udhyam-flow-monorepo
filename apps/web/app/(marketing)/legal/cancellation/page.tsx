@@ -2,15 +2,15 @@ import type { Metadata } from 'next';
 import { LEGAL_CONTACT_EMAIL, LegalPage } from '@/components/marketing/legal-page';
 
 export const metadata: Metadata = {
-  title: 'Cancellation & Refund Policy — UdyamFlow',
+  title: 'Cancellation and refund policy',
   description: 'How cancellations and refunds work on UdyamFlow.',
 };
 
 export default function CancellationPage() {
   return (
     <LegalPage
-      title="Cancellation & Refund Policy"
-      updated="19 November 2026"
+      title="Cancellation and refund policy"
+      updated="6 December 2026"
       intro={
         <p>
           This policy covers two things: appointments you book with a business on UdyamFlow, and the
@@ -24,8 +24,11 @@ export default function CancellationPage() {
             <>
               <p>
                 Each business sets its own cancellation and refund rules for its appointments. To
-                cancel or reschedule, use the buttons on your WhatsApp reminder, or contact the
-                business directly.
+                change the time or cancel, open the <strong>Manage this booking</strong> link in
+                your confirmation email before the appointment starts. A paid booking can’t be
+                cancelled from that link: ask the business, so they can refund you. You can also use
+                the Cancel or Reschedule reply on a WhatsApp reminder, or contact the business
+                directly.
               </p>
               <p>
                 Whether a cancelled appointment is refunded, and how much, is decided by the

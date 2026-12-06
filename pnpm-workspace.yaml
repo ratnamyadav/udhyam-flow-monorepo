@@ -32,6 +32,14 @@ catalog:
   expo-notifications: 57.0.26
   expo-device: 57.0.2
   expo-haptics: 57.0.3
+  # Owner app identity: Anek Latin + Mukta (loaded with expo-font, splash
+  # held until they're ready), and expo-system-ui so Android honours
+  # userInterfaceStyle "light".
+  expo-font: 57.0.4
+  expo-splash-screen: 57.0.9
+  expo-system-ui: 57.0.4
+  "@expo-google-fonts/anek-latin": 0.4.2
+  "@expo-google-fonts/mukta": 0.4.1
   react-native: 0.86.3
   react-native-safe-area-context: 5.7.0
   react-native-screens: 4.26.2
