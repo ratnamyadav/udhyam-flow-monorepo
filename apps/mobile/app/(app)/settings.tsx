@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useState } from 'react';
 import { Linking, Modal, View } from 'react-native';
+import { ChangeEmailSheet } from '@/components/change-email-sheet';
 import { confirm, useToast } from '@/components/feedback';
 import { usePushPermission } from '@/components/push-prompt';
 import { Screen, ScreenHeader } from '@/components/screen';
@@ -17,6 +18,7 @@ import {
   Notice,
   SectionLabel,
   SkeletonRows,
+  TextButton,
   TextField,
 } from '@/components/ui';
 import { expoAuthClient, signOut, useSession } from '@/lib/auth';
@@ -36,7 +38,8 @@ const ROLE_LABEL: Record<string, string> = {
 const HOST = AUTH_URL.replace(/^https?:\/\//, '');
 
 export default function SettingsScreen() {
-  const { data: session } = useSession();
+  const { data: session, refetch: refetchSession } = useSession();
+  const [changingEmail, setChangingEmail] = useState(false);
   const router = useRouter();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -118,6 +121,9 @@ export default function SettingsScreen() {
       <Card>
         <Text className="text-sm text-ink-mute">Signed in as</Text>
         <Text className="text-base text-ink font-medium">{session?.user.email}</Text>
+        <View className="items-start">
+          <TextButton label="Change email" onPress={() => setChangingEmail(true)} />
+        </View>
         {membership.data ? (
           <Text className="text-sm text-ink-mute mt-1">
             {ROLE_LABEL[membership.data.role] ?? 'Team member'} at{' '}
@@ -256,6 +262,17 @@ export default function SettingsScreen() {
           <Notice tone="danger">{errorMessage(deleteAccount.error)}</Notice>
         </View>
       ) : null}
+
+      <ChangeEmailSheet
+        visible={changingEmail}
+        currentEmail={session?.user.email ?? ''}
+        onClose={() => setChangingEmail(false)}
+        onChanged={(email) => {
+          setChangingEmail(false);
+          void refetchSession();
+          toast.success(`Email changed. Sign in with ${email} from now on`);
+        }}
+      />
 
       <TypedDeleteSheet
         visible={deleting}
