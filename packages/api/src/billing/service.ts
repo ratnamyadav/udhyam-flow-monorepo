@@ -11,10 +11,12 @@ import { cycleEnd, utcTimestamp } from '../memberships/credits';
 import { mapSubscriptionStatus, parseCashfreeTime } from '../memberships/status';
 import type { SubscriptionWebhookEvent } from '../memberships/webhook';
 import { APP_URL, getStripe } from '../payments/providers';
+import { billingAccessFor, trialEnd } from './rules';
+
+export { BILLING_GRACE_MS, type BillingAccess, billingAccessFor, trialEnd } from './rules';
 
 export const BILLING_PRICES = { INR: 29_900, USD: 1_000 } as const;
 type Subscription = typeof schema.locationSubscription.$inferSelect;
-export const trialEnd = (createdAt: Date) => cycleEnd(createdAt, 'month', 6);
 
 // A Stripe checkout attempt for a billing row starts at `row.createdAt`: the
 // session expires at createdAt + CHECKOUT_MS and the idempotency key is
@@ -23,54 +25,6 @@ export const trialEnd = (createdAt: Date) => cycleEnd(createdAt, 'month', 6);
 // after a failed attempt restarts the clock instead of reusing it.
 const CHECKOUT_MS = 31 * 60_000;
 const CHECKOUT_RESTART_MS = 30_000;
-
-// Renewals are confirmed by provider webhooks some time after the period
-// ends (Stripe finalizes renewal invoices ~1h late and retries failures;
-// Cashfree debits settle hours to days later). Renewing subscriptions keep
-// access this long past `paidUntil` so locations don't go dark meanwhile.
-export const BILLING_GRACE_MS = 3 * 24 * 60 * 60_000;
-
-// Statuses that are still expected to renew, and so earn the grace period.
-// Cancelled/expired rows keep access only until `paidUntil`.
-const RENEWING: ReadonlySet<Subscription['status']> = new Set(['active', 'past_due']);
-
-export type BillingAccess = {
-  // trial: free period; paid: inside a paid period; grace: renewal overdue
-  // but still accepting bookings; none: bookings paused.
-  state: 'trial' | 'paid' | 'grace' | 'none';
-  // End of the paid (or free) period, ignoring grace.
-  paidUntil: Date;
-  // When new bookings pause. Null once they have.
-  accessUntil: Date | null;
-};
-
-// Pure access rule shared by the booking gate and the billing page. The
-// trial counts as the first paid period: a location with a renewing
-// subscription gets the grace after trial end too (covering the first
-// charge), but a location with no subscription stops at trial end.
-export function billingAccessFor(
-  trialUntil: Date,
-  subscriptions: Pick<Subscription, 'status' | 'paidUntil'>[],
-  now = new Date(),
-): BillingAccess {
-  let paid = trialUntil.getTime();
-  let grace = Number.NEGATIVE_INFINITY;
-  for (const sub of subscriptions) {
-    const subPaid = sub.paidUntil?.getTime() ?? Number.NEGATIVE_INFINITY;
-    paid = Math.max(paid, subPaid);
-    if (RENEWING.has(sub.status))
-      grace = Math.max(grace, Math.max(subPaid, trialUntil.getTime()) + BILLING_GRACE_MS);
-  }
-  const t = now.getTime();
-  const accessUntil = Math.max(paid, grace);
-  const paidUntil = new Date(paid);
-  if (t >= accessUntil) return { state: 'none', paidUntil, accessUntil: null };
-  return {
-    state: t < trialUntil.getTime() ? 'trial' : t < paid ? 'paid' : 'grace',
-    paidUntil,
-    accessUntil: new Date(accessUntil),
-  };
-}
 
 export async function locationBillingAccess(
   db: Db,

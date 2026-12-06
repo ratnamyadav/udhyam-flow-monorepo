@@ -14,7 +14,8 @@
     "./whatsapp": "./src/whatsapp/index.ts",
     "./memberships": "./src/memberships/index.ts",
     "./gst-turnover": "./src/gst/turnover-db.ts",
-    "./mcp": "./src/mcp/index.ts"
+    "./mcp": "./src/mcp/index.ts",
+    "./billing-rules": "./src/billing/rules.ts"
   },
   "scripts": {
     "lint": "biome check src",

@@ -1,7 +1,7 @@
 import 'server-only';
 import { db, schema } from '@udyamflow/db';
 import { and, asc, count, desc, eq, gte, ilike, inArray, isNull, max, or, sql } from 'drizzle-orm';
-import { type BillingState, billingState, trialEnd } from './billing';
+import { BILLING_GRACE_MS, type BillingState, billingState, trialEnd } from './billing';
 
 // Read-only queries for the staff pages that the tRPC admin router doesn't
 // cover yet. Callers must run requireStaff() first. Candidates to move into
@@ -12,9 +12,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // Stored timestamps are UTC without a zone, so compare against UTC now.
 const NOW_UTC = sql.raw(`(now() at time zone 'utc')`);
 
-// The same rule as lib/billing.ts billingState(), in SQL, for counting every
+// The same rule as billingAccessFor() in @udyamflow/api/billing-rules, in SQL, for counting every
 // active location without loading them. No bound parameters, so it can be
 // repeated in GROUP BY.
+const GRACE = sql.raw(`interval '${BILLING_GRACE_MS / 1000} seconds'`);
 const TRIAL_END = sql`(${schema.organization.createdAt} + interval '6 months')`;
 const LOCATION_BILLING_STATE = sql<BillingState>`case
   when ${TRIAL_END} > ${NOW_UTC} then 'trial'
@@ -26,7 +27,7 @@ const LOCATION_BILLING_STATE = sql<BillingState>`case
     select 1 from ${schema.locationSubscription} s
     where s.location_id = ${schema.location.id}
       and s.status in ('active', 'past_due')
-      and greatest(coalesce(s.paid_until, '-infinity'::timestamp), ${TRIAL_END}) + interval '3 days' > ${NOW_UTC}
+      and greatest(coalesce(s.paid_until, '-infinity'::timestamp), ${TRIAL_END}) + ${GRACE} > ${NOW_UTC}
   ) then 'grace'
   else 'none'
 end`;
