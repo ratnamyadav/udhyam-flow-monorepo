@@ -8,26 +8,43 @@ import { createTestDb, uid } from './helpers/harness';
 const ORIGIN = 'http://localhost:3000';
 let auth: ReturnType<typeof createAppAuth>;
 const sent: string[] = [];
+const codes = new Map<string, string>();
 
 beforeAll(async () => {
   vi.stubEnv('BETTER_AUTH_SECRET', 'email-otp-guard-test-secret-at-least-32-chars');
   // No TRUSTED_IP_HEADER: the guard must still tell clients apart.
   vi.stubEnv('TRUSTED_IP_HEADER', '');
   const db = await createTestDb();
-  auth = createAppAuth(db, async (email) => {
+  auth = createAppAuth(db, async (email, otp) => {
     sent.push(email);
+    codes.set(email, otp);
   });
 });
 afterAll(() => vi.unstubAllEnvs());
 
-function post(path: string, body: unknown, ip: string) {
+function post(path: string, body: unknown, ip: string, cookie?: string) {
   return auth.handler(
     new Request(`${ORIGIN}/api/auth${path}`, {
       method: 'POST',
-      headers: { origin: ORIGIN, 'content-type': 'application/json', 'x-real-ip': ip },
+      headers: {
+        origin: ORIGIN,
+        'content-type': 'application/json',
+        'x-real-ip': ip,
+        ...(cookie ? { cookie } : {}),
+      },
       body: JSON.stringify(body),
     }),
   );
+}
+
+async function signIn(email: string, ip: string): Promise<string> {
+  expect((await sendCode(email, ip)).status).toBe(200);
+  const res = await post('/sign-in/email-otp', { email, otp: codes.get(email) }, ip);
+  expect(res.status).toBe(200);
+  return res.headers
+    .getSetCookie()
+    .map((c) => c.split(';')[0])
+    .join('; ');
 }
 
 const sendCode = (email: string, ip: string) =>
@@ -63,5 +80,44 @@ describe('sign-in code limits', () => {
       '10.4.0.1',
     );
     expect(res.status).toBe(400);
+  });
+});
+
+describe('changing the sign-in email', () => {
+  it('moves the account to a new address after the code sent there is entered', async () => {
+    const ip = `10.5.${Math.floor(Math.random() * 200)}.1`;
+    const oldEmail = `${uid('old')}@example.test`;
+    const newEmail = `${uid('new')}@example.test`;
+    const cookie = await signIn(oldEmail, ip);
+
+    const asked = await post('/email-otp/request-email-change', { newEmail }, ip, cookie);
+    expect(asked.status).toBe(200);
+    const code = codes.get(newEmail);
+    expect(code).toMatch(/^\d{6}$/);
+
+    const wrong = code === '000000' ? '111111' : '000000';
+    expect(
+      (await post('/email-otp/change-email', { newEmail, otp: wrong }, ip, cookie)).status,
+    ).toBe(400);
+    const done = await post('/email-otp/change-email', { newEmail, otp: code }, ip, cookie);
+    expect(done.status).toBe(200);
+
+    const session = await auth.api.getSession({ headers: new Headers({ cookie }) });
+    expect(session?.user.email).toBe(newEmail);
+  });
+
+  it('needs a session and rate-limits codes to the new address', async () => {
+    const ip = `10.6.${Math.floor(Math.random() * 200)}.1`;
+    const newEmail = `${uid('x')}@example.test`;
+    expect((await post('/email-otp/request-email-change', { newEmail }, ip)).status).toBe(401);
+
+    const cookie = await signIn(`${uid('y')}@example.test`, ip);
+    expect((await post('/email-otp/request-email-change', { newEmail }, ip, cookie)).status).toBe(
+      200,
+    );
+    // Second request inside the resend cooldown is refused.
+    expect((await post('/email-otp/request-email-change', { newEmail }, ip, cookie)).status).toBe(
+      400,
+    );
   });
 });

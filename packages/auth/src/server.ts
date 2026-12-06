@@ -14,7 +14,13 @@ import { jwt } from 'better-auth/plugins/jwt';
 import { organization } from 'better-auth/plugins/organization';
 import { emailOTPGuard } from './email-otp-guard';
 import { env } from './env';
-import { OTP_EXPIRES_IN_SECONDS, OTP_LENGTH, signInCodeEmail } from './otp-email';
+import {
+  changeEmailCodeEmail,
+  emailChangedNotice,
+  OTP_EXPIRES_IN_SECONDS,
+  OTP_LENGTH,
+  signInCodeEmail,
+} from './otp-email';
 import { reviewLoginCode } from './review-login';
 
 const baseURL = env.BETTER_AUTH_URL ?? 'http://localhost:3000';
@@ -32,6 +38,9 @@ const trustedOrigins = [
 ]
   .map((o) => o?.trim())
   .filter((o): o is string => !!o);
+
+// Old email per in-flight change-email request (see emailVerification).
+const changingFrom = new WeakMap<Request, string>();
 
 // AI assistants (Claude, ChatGPT, ...) connect to the MCP endpoint with
 // OAuth 2.1: they register themselves (dynamic client registration), the
@@ -97,6 +106,20 @@ export function createAppAuth(
       },
     },
     trustedOrigins,
+    emailVerification: {
+      // An email change calls these with the old address first, then the
+      // updated user. Tell the old address, so a hijack doesn't go unnoticed.
+      beforeEmailVerification: async (user, request) => {
+        if (request?.url.endsWith('/email-otp/change-email')) {
+          changingFrom.set(request, user.email);
+        }
+      },
+      afterEmailVerification: async (user, request) => {
+        const from = request ? changingFrom.get(request) : undefined;
+        if (!from || from === user.email) return;
+        await sendEmail(emailChangedNotice(from, user.email)).catch(() => {});
+      },
+    },
     // Persistent per-IP / per-email limits on sign-in codes (email-otp-guard.ts).
     hooks: { before: emailOTPGuard(database) },
     databaseHooks: {
@@ -170,7 +193,16 @@ export function createAppAuth(
         // gets a random code.
         generateOTP: ({ email, type }) =>
           type === 'sign-in' ? (reviewLoginCode(email) ?? undefined) : undefined,
+        // Signed-in users can move their account to a new address; the code
+        // goes to the new address (the session already proves the old one).
+        changeEmail: { enabled: true },
         sendVerificationOTP: async ({ email, otp, type }) => {
+          if (type === 'change-email') {
+            await (deliverCode
+              ? deliverCode(email, otp)
+              : sendEmail(changeEmailCodeEmail(email, otp)));
+            return;
+          }
           if (type !== 'sign-in') return;
           if (reviewLoginCode(email)) return; // nothing to send
           if (!env.RESEND_API_KEY && env.NODE_ENV === 'production') {
