@@ -10,6 +10,7 @@ export function Switch({
   label,
   description,
   disabled,
+  pending,
   className,
 }: {
   checked: boolean;
@@ -17,6 +18,8 @@ export function Switch({
   label: ReactNode;
   description?: ReactNode;
   disabled?: boolean;
+  /** The change is saving: blocks repeat toggles and says so to screen readers. */
+  pending?: boolean;
   className?: string;
 }) {
   const id = useId();
@@ -38,11 +41,16 @@ export function Switch({
         role="switch"
         aria-checked={checked}
         aria-describedby={description ? `${id}-d` : undefined}
+        aria-busy={pending || undefined}
         disabled={disabled}
-        onClick={() => onCheckedChange(!checked)}
+        onClick={() => {
+          if (!pending) onCheckedChange(!checked);
+        }}
         className={cn(
-          'relative mt-0.5 inline-flex h-6 w-10 shrink-0 items-center rounded-full border transition-colors duration-[var(--duration-fast)] disabled:opacity-50',
+          // The ::before pads the hit area to 44px without changing the look.
+          "relative mt-0.5 inline-flex h-6 w-10 shrink-0 items-center rounded-full border transition-colors duration-[var(--duration-fast)] before:absolute before:-inset-2.5 before:content-[''] disabled:opacity-50",
           checked ? 'border-ink bg-ink' : 'border-border-strong bg-surface-mute',
+          pending && 'cursor-progress opacity-70',
         )}
       >
         <span

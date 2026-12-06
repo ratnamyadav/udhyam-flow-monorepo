@@ -2,7 +2,7 @@
 @import "tailwindcss/preflight.css" layer(base);
 @import "tailwindcss/utilities.css";
 @import "nativewind/theme";
-/* Colours and type scale from packages/tokens/src/design.ts (generated). */
+/* Colours, type scale and radii (rounded-control, rounded-container) from packages/tokens/src/design.ts (generated). */
 @import "./tokens.css";
 
 @theme {
@@ -11,10 +11,4 @@
      prefer <Text className="font-display font-semibold"> over raw families. */
   --font-sans: Mukta_400Regular;
   --font-display: AnekLatin_600SemiBold;
-
-  /* Radii from packages/tokens/src/design.ts `radii` (not generated yet):
-     rounded-control for inputs, buttons, chips and slots; rounded-container
-     for cards and sheets. */
-  --radius-control: 8px;
-  --radius-container: 14px;
 }

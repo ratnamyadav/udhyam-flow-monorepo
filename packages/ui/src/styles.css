@@ -7,14 +7,18 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-@theme {
-  /* Tenant accent as utilities (bg-accent, text-accent-fg …). Values come from
-     the per-tenant CSS variables below / TenantThemeProvider. */
+/* Tenant accent as utilities (bg-accent, text-accent-fg …). `inline` makes the
+   utilities read --accent where they're used, so a tenant theme set on any
+   subtree (a booking preview inside the owner app) recolours them. Values come
+   from the per-tenant variables below / TenantThemeProvider. */
+@theme inline {
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
   --color-accent-ink: var(--accent-ink);
   --color-accent-fg: var(--accent-fg);
+}
 
+@theme {
   /* Apps route these through next/font variables in their globals.css. */
   --font-sans: "Mukta", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-display: "Anek Latin", "Mukta", ui-sans-serif, system-ui, sans-serif;

@@ -129,6 +129,7 @@ export function Segmented<T extends string>({
             className={cn(
               'rounded-[calc(var(--radius-control)-2px)] px-3 text-sm transition-colors',
               size === 'sm' ? 'h-8' : 'h-9',
+              'pointer-coarse:h-11',
               active
                 ? 'bg-surface font-semibold text-ink shadow-sm'
                 : 'text-ink-mute hover:text-ink',

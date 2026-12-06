@@ -33,7 +33,7 @@ Never hard-code hex or `rgba()` in app code; if a colour is missing, add a token
 
 - **Button** — `variant`: primary · brand · accent (tenant) · outline · ghost · danger · danger-ghost · link; `size`: sm · md · lg · icon · icon-sm; `pending` shows a spinner and blocks repeat clicks. `buttonVariants()` styles links as buttons.
 - **Field** + **Input** / **Select** / **Textarea** — wrap any control in `<Field label hint error optional required>`; ids and aria wiring are automatic. **FormError** for submit failures.
-- **Switch** (setting that applies immediately) and **Checkbox** (choice inside a form).
+- **Switch** (setting that applies immediately; `pending` while it saves) and **Checkbox** (choice inside a form).
 - **Card**, **CardHeader** (`title`, `description`, `actions`), **CardBody**, **CardFooter**.
 - **Page**, **PageHeader** (`title`, `description`, `actions`, `back`), **Section**.
 - **DataList** — table on desktop, labelled stacked rows on phones, from one column definition; optional `onRowClick` + `actions`.
@@ -44,10 +44,10 @@ Never hard-code hex or `rgba()` in app code; if a colour is missing, add a token
 - **Menu** — real menu semantics for row actions and account menus.
 - **Tabs** (view filters) and **Segmented** (small either/or).
 - **Skeleton**, **SkeletonList**, **Spinner**, **EmptyState**, **QueryError** (`onRetry`), **Notice**.
-- **CopyField**, **Logo** / **LogoMark**, **TenantLogo**.
+- **CopyField** (`visibleLabel` to show its label), **Logo** / **LogoMark**, **TenantLogo**.
 - **DayGrid** + **useNow** — the signature schedule view.
 
-Formatting lives in `@udyamflow/tokens`: `formatMoney`, `formatTime`, `formatDate`, `formatDateTime`, `formatZone` ("India time"), `zoneDiffers`, `formatDuration`, `BOOKING_STATUS_LABEL`. Always format times in the location's timezone, never the browser's. Don't write local formatters.
+Formatting lives in `@udyamflow/tokens`: `formatMoney`, `formatTime`, `formatDate`, `formatDateTime`, `formatWeekday`, `formatMonth`, `formatZone` ("India time"), `zoneDiffers`, `formatDuration`, `formatCadence` ("₹2,000 a month"), `BOOKING_STATUS_LABEL`, `PAYMENT_STATUS_LABEL`. Always format times in the location's timezone, never the browser's. Don't write local formatters.
 
 In apps/web, `errorMessage(err)` from `@/lib/errors` turns any thrown error into copy a person can act on. Never render `err.message` directly.
 
@@ -56,7 +56,7 @@ In apps/web, `errorMessage(err)` from `@/lib/errors` turns any thrown error into
 - Every query has a loading state (skeleton, not "Loading…"), an error state with retry, and an empty state that offers the next step.
 - Every mutation shows pending on its own control and confirms success (toast or visible change). Destructive actions go through `useConfirm`.
 - Forms are `<form onSubmit>` so Enter works; validate on submit, show errors on the field, focus the first invalid one.
-- Touch targets ≥44px on phones. Layouts work at 360px wide.
+- Touch targets ≥44px on touch screens (the primitives grow on `pointer-coarse`). Layouts work at 360px wide.
 - Landmarks: one `<main id="main">` per page, one `h1`, headings in order.
 
 ## Voice

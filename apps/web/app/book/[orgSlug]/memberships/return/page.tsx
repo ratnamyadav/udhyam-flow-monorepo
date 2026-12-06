@@ -3,10 +3,9 @@ import {
   syncSubscriptionFromCashfree,
 } from '@udyamflow/api/memberships';
 import { db, schema } from '@udyamflow/db';
-import { formatDate, formatMoney } from '@udyamflow/tokens';
+import { formatCadence, formatDate } from '@udyamflow/tokens';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { notFound } from 'next/navigation';
-import { formatCadence } from '@/components/memberships/format';
 import { loadPublicTenant, NoticeCard, PublicShell } from '@/components/memberships/public-shell';
 import { AutoRefresh } from '@/components/public/auto-refresh';
 import { firstName as firstNameOf } from '@/lib/booking-copy';
@@ -95,7 +94,15 @@ export default async function MembershipReturnPage({
     .orderBy(asc(schema.location.createdAt))
     .limit(1);
   const locale = await requestLocale(found.currency);
-  const price = `${formatMoney(found.amountCents, found.currency, { locale })} ${formatCadence(found.interval, found.intervalCount)}`;
+  const price = formatCadence(
+    found.amountCents,
+    found.currency,
+    found.interval,
+    found.intervalCount,
+    {
+      locale,
+    },
+  );
   const firstName = firstNameOf(found.customerName);
   const hi = firstName ? `, ${firstName}` : '';
   const stillSettling = row.status === 'initialized' || row.status === 'pending_approval';

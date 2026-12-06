@@ -103,7 +103,7 @@ export function QueryError({
           type="button"
           onClick={onRetry}
           disabled={retrying}
-          className="h-9 shrink-0 rounded-[var(--radius-control)] border border-border-strong bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-mute disabled:opacity-60"
+          className="h-9 shrink-0 rounded-[var(--radius-control)] pointer-coarse:h-11 border border-border-strong bg-surface px-3 text-sm font-medium text-ink hover:bg-surface-mute disabled:opacity-60"
         >
           {retrying ? 'Trying…' : 'Try again'}
         </button>

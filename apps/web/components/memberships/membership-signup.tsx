@@ -1,13 +1,12 @@
 'use client';
 
-import { formatMoney, type TenantTheme } from '@udyamflow/tokens';
+import { formatCadence, type TenantTheme } from '@udyamflow/tokens';
 import { Button, Field, FormError, Input } from '@udyamflow/ui';
 import { useRef, useState } from 'react';
 import { RadioCard, RadioGroup } from '@/components/booking/radio';
 import { errorMessage } from '@/lib/errors';
 import { phoneDigits } from '@/lib/phone';
 import { trpc } from '@/lib/trpc/react';
-import { formatCadence } from './format';
 
 type PublicPlan = {
   id: string;
@@ -50,7 +49,7 @@ export function MembershipSignup({
   const plan = plans.find((p) => p.id === planId) ?? null;
   const payable = plan?.currency.toUpperCase() === 'INR';
   const price = (p: PublicPlan) =>
-    `${formatMoney(p.amountCents, p.currency, { locale })} ${formatCadence(p.interval, p.intervalCount)}`;
+    formatCadence(p.amountCents, p.currency, p.interval, p.intervalCount, { locale });
 
   function validate(): Errors {
     const e: Errors = {};

@@ -37,7 +37,7 @@ type Props = {
   /** Pass to show the "now" line (only when the grid shows today). */
   now?: Date | null;
   /** Minutes per row unit. */
-  step?: 15 | 30;
+  step?: 15 | 30 | 60;
   onBlockSelect?: (block: DayGridBlock) => void;
   /** Clicking empty time in a column (mouse/touch; keyboard users use a "New booking" button). */
   onEmptySelect?: (columnId: string, minutesFromMidnight: number) => void;
@@ -68,7 +68,7 @@ const TREATMENT: Record<string, string> = {
   confirmed: 'bg-surface border-border-strong text-ink before:bg-ink',
   completed: 'bg-success-soft border-transparent text-ink before:bg-success',
   pending_payment:
-    'bg-warning-soft border-transparent text-ink before:bg-warning bg-[repeating-linear-gradient(135deg,transparent_0_6px,rgb(143_83_0/0.08)_6px_12px)]',
+    'bg-warning-soft border-transparent text-ink before:bg-warning bg-[repeating-linear-gradient(135deg,transparent_0_6px,color-mix(in_srgb,var(--color-warning)_8%,transparent)_6px_12px)]',
   no_show: 'bg-danger-soft border-transparent text-ink before:bg-danger',
   cancelled:
     'bg-transparent border-dashed border-border-strong text-ink-soft line-through before:bg-transparent',
@@ -145,7 +145,7 @@ export function DayGrid({
             key={c.id}
             className="min-w-0 border-b border-l border-border bg-surface px-3 py-2.5"
           >
-            <div className="truncate font-display text-[15px] font-semibold leading-tight text-ink">
+            <div className="truncate font-display text-base font-semibold leading-tight text-ink">
               {c.name}
             </div>
             {c.detail ? <div className="truncate text-xs text-ink-soft">{c.detail}</div> : null}
@@ -207,13 +207,13 @@ export function DayGrid({
                       <span className="shrink-0 font-display text-xs font-semibold tabular-nums [font-stretch:85%]">
                         {fmt(s)}
                       </span>
-                      <span className="truncate text-[13px] font-semibold">{b.title}</span>
+                      <span className="truncate text-sm font-semibold leading-snug">{b.title}</span>
                     </span>
                     {!short && b.detail ? (
                       <span className="block truncate text-xs text-ink-mute">{b.detail}</span>
                     ) : null}
                     {!short && b.flag ? (
-                      <span className="mt-auto block text-[11px] font-semibold text-warning">
+                      <span className="mt-auto block text-xs font-semibold text-warning">
                         {b.flag}
                       </span>
                     ) : null}

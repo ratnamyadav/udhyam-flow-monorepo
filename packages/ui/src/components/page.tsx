@@ -52,7 +52,7 @@ export function PageHeader({
     >
       <div className="min-w-0 max-w-[68ch]">
         {back ? <div className="mb-2 text-sm text-ink-mute">{back}</div> : null}
-        <h1 className="font-display text-2xl font-semibold leading-tight tracking-[-0.01em] text-ink sm:text-[32px]">
+        <h1 className="font-display text-2xl font-semibold leading-tight tracking-[-0.01em] text-ink">
           {title}
         </h1>
         {description ? <p className="mt-1.5 text-base text-ink-mute">{description}</p> : null}

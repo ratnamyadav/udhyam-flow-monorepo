@@ -2,27 +2,10 @@
 // which actions a booking offers. Status words themselves come from
 // BOOKING_STATUS_LABEL / <StatusBadge> in the design system.
 
-import type { StatusTone } from '@udyamflow/tokens';
+import { PAYMENT_STATUS_LABEL, PAYMENT_STATUS_TONE } from '@udyamflow/tokens';
 
-export const PAYMENT_LABEL: Record<string, string> = {
-  unpaid: 'Due',
-  failed: 'Payment failed',
-  covered: 'Covered by membership',
-  pending: 'Payment in progress',
-  paid: 'Paid',
-  partially_refunded: 'Partly refunded',
-  refunded: 'Refunded',
-};
-
-export const PAYMENT_TONE: Record<string, StatusTone> = {
-  unpaid: 'warning',
-  failed: 'danger',
-  covered: 'neutral',
-  pending: 'neutral',
-  paid: 'success',
-  partially_refunded: 'neutral',
-  refunded: 'neutral',
-};
+export const PAYMENT_LABEL = PAYMENT_STATUS_LABEL;
+export const PAYMENT_TONE = PAYMENT_STATUS_TONE;
 
 /** How staff recorded a desk payment, in words. */
 export const PAY_METHOD_LABEL: Record<string, string> = {

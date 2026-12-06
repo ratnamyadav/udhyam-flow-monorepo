@@ -2,7 +2,7 @@
 
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@udyamflow/api';
-import { formatDate, formatMoney, type StatusTone } from '@udyamflow/tokens';
+import { formatCadence, formatDate, type StatusTone } from '@udyamflow/tokens';
 import {
   Badge,
   Button,
@@ -58,18 +58,8 @@ const STATUS: Record<string, { label: string; tone: StatusTone }> = {
   failed: { label: "Couldn't start", tone: 'danger' },
 };
 
-const INTERVAL_WORD: Record<string, [string, string]> = {
-  week: ['week', 'weeks'],
-  month: ['month', 'months'],
-  year: ['year', 'years'],
-};
-
-// "₹2,000 a month" / "₹5,000 every 3 months". No shared formatter exists
-// for billing cycles yet (see @udyamflow/tokens).
 function priceLine(cents: number, currency: string, interval: string, count: number) {
-  const [one, many] = INTERVAL_WORD[interval] ?? [interval, `${interval}s`];
-  const money = formatMoney(cents, currency);
-  return count <= 1 ? `${money} a ${one}` : `${money} every ${count} ${many}`;
+  return formatCadence(cents, currency, interval, count);
 }
 
 export function MembershipsSettings({

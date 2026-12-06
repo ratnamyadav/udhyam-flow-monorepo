@@ -38,4 +38,6 @@
   --text-3xl--line-height: 1.08;
   --text-4xl: 4rem;
   --text-4xl--line-height: 1;
+  --radius-control: 8px;
+  --radius-container: 14px;
 }

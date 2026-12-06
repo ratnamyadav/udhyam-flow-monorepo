@@ -23,10 +23,14 @@ const typeVars = Object.fromEntries(
   ]),
 );
 
-const shared = {
-  ...typeVars,
+const radiusVars = {
   '--radius-control': `${radius.control}px`,
   '--radius-container': `${radius.container}px`,
+};
+
+const shared = {
+  ...typeVars,
+  ...radiusVars,
   '--ease-settle': motion.easeOut,
   '--ease-swap': motion.easeInOut,
   '--duration-fast': `${motion.fast}ms`,
@@ -51,6 +55,7 @@ const mobile = `${HEADER}
 @theme {
 ${block(colorVars('light'))}
 ${block(typeVars)}
+${block(radiusVars)}
 }
 `;
 
